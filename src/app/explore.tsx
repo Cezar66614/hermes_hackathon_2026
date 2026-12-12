@@ -1,8 +1,10 @@
 import { useLocalSearchParams, useRouter } from "expo-router";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
+  Animated,
   Image,
   Linking,
+  PanResponder,
   Platform,
   SafeAreaView,
   StyleSheet,
@@ -12,111 +14,142 @@ import {
 } from "react-native";
 
 // ============================================================================
-// 0. DATA TYPE DEFINITION
+// 0. DATABASE SCHEMA TYPES
+// Matches your backend endpoints:
+//   - Lists: /games/short | /games/mid | /games/long | /games/daily
+//   - Item:  /game/{id} -> { name, icon (base64), description, time, download }
 // ============================================================================
-interface ExploreGameItem {
+export type GameCategory = "short" | "mid" | "long" | "daily";
+
+export interface GameRecord {
   id: string;
-  name: string;
-  description: string;
-  accentColor: string; // Automatically updated from the image's dominant color when imageUrl is loaded
-  dbLink: string;
-  launchUrl: string; // Opens when Play / Install is pressed
-  imageUrl: string | null;
+  name: string;        // /game/{id}/name -> string
+  icon: string | null; // /game/{id}/icon -> base64 encoded img (raw base64 or data URI)
+  description: string; // /game/{id}/description -> string
+  time: number;        // /game/{id}/time -> number (minutes)
+  download: string;    // /game/{id}/download -> string (link)
+  fallbackAccentColor: string; // Used when icon is null or CORS blocks pixel reading
+}
+
+export interface GamesByCategory {
+  short: string[]; // /games/short -> array of game IDs
+  mid: string[];   // /games/mid   -> array of game IDs
+  long: string[];  // /games/long  -> array of game IDs
+  daily: string[]; // /games/daily -> array of game IDs
 }
 
 // ============================================================================
-// 1. MOCK DATABASE DATA
-// MODIFY HERE: Replace with data fetched from your future database
+// 1. MOCK DATABASE DATA (Structured like your future backend)
+// MODIFY HERE: Replace these mock tables with fetch() calls to:
+//   - GET /games/{category}
+//   - GET /game/{id}
 // ============================================================================
-const ALL_GAMES_CATALOG: ExploreGameItem[] = [
-  {
-    id: "gotd-1",
+const MOCK_GAME_CATEGORIES: GamesByCategory = {
+  short: ["shadow-arena", "puzzle-box"],
+  mid: ["krillion", "neon-runner", "speed-rally"],
+  long: ["pixel-quest", "space-miner", "castle-defense"],
+  daily: ["krillion", "pixel-quest", "shadow-arena", "neon-runner"],
+};
+
+// Tiny valid 1x1 crimson PNG base64 sample for Krillion (replace with real base64 string from DB)
+const SAMPLE_KRILLION_BASE64 =
+  "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+
+const MOCK_GAMES_BY_ID: Record<string, GameRecord> = {
+  krillion: {
+    id: "krillion",
     name: "Krillion",
+    icon: null, // Set to a base64 string (with or without "data:image/...;base64,") when DB is connected
     description:
       "Play as the Krillion shrimp! Navigate vibrant ocean currents, dodge deep-sea predators, and collect bioluminescent plankton in this fast-paced underwater adventure.",
-    accentColor: "#2B1218", // Rich deep-crimson shrimp fallback color (auto-updates if imageUrl is set)
-    dbLink: "https://api.yourdatabase.com/games/krillion",
-    launchUrl: "https://krillion.io",
-    // MODIFY HERE: Point to your Krillion shrimp image URL or local asset (e.g., require("../../assets/krillion.png"))
-    imageUrl: "https://krillion.io/favicon.ico",
+    time: 5,
+    download: "https://krillion.io",
+    fallbackAccentColor: "#2B1218",
   },
-  {
-    id: "gotd-2",
+  "pixel-quest": {
+    id: "pixel-quest",
     name: "Pixel Quest",
+    icon: null,
     description:
       "Explore retro dungeons, collect ancient relics, and defeat pixel bosses in bite-sized runs.",
-    accentColor: "#1C1826",
-    dbLink: "https://api.yourdatabase.com/games/pixel-quest",
-    launchUrl: "https://krillion.io",
-    imageUrl: null,
+    time: 10,
+    download: "https://krillion.io",
+    fallbackAccentColor: "#1C1826",
   },
-  {
-    id: "gotd-3",
+  "shadow-arena": {
+    id: "shadow-arena",
     name: "Shadow Arena",
+    icon: null,
     description:
       "Fast-paced tactical duels in the dark. Outsmart your opponent in under three minutes.",
-    accentColor: "#181C1E",
-    dbLink: "https://api.yourdatabase.com/games/shadow-arena",
-    launchUrl: "https://krillion.io",
-    imageUrl: null,
+    time: 3,
+    download: "https://krillion.io",
+    fallbackAccentColor: "#181C1E",
   },
-  {
-    id: "gotd-4",
+  "neon-runner": {
+    id: "neon-runner",
     name: "Neon Runner",
+    icon: null,
     description:
       "Endless rooftop parkour across a glowing cyberpunk skyline with one-tap controls.",
-    accentColor: "#131F24",
-    dbLink: "https://api.yourdatabase.com/games/neon-runner",
-    launchUrl: "https://krillion.io",
-    imageUrl: null,
+    time: 5,
+    download: "https://krillion.io",
+    fallbackAccentColor: "#131F24",
   },
-  {
-    id: "hist-1",
+  "space-miner": {
+    id: "space-miner",
     name: "Space Miner",
+    icon: null,
     description:
       "Drill deep into asteroids, upgrade your laser rig, and haul rare minerals back to base.",
-    accentColor: "#151922",
-    dbLink: "https://api.yourdatabase.com/games/space-miner",
-    launchUrl: "https://krillion.io",
-    imageUrl: null,
+    time: 10,
+    download: "https://krillion.io",
+    fallbackAccentColor: "#151922",
   },
-  {
-    id: "hist-2",
+  "castle-defense": {
+    id: "castle-defense",
     name: "Castle Defense",
+    icon: null,
     description:
       "Build archers and catapults to hold the gates against waves of incoming raiders.",
-    accentColor: "#1F1A17",
-    dbLink: "https://api.yourdatabase.com/games/castle-defense",
-    launchUrl: "https://krillion.io",
-    imageUrl: null,
+    time: 10,
+    download: "https://krillion.io",
+    fallbackAccentColor: "#1F1A17",
   },
-  {
-    id: "hist-3",
+  "puzzle-box": {
+    id: "puzzle-box",
     name: "Puzzle Box",
+    icon: null,
     description:
       "Rotate gears, unlock hidden latches, and solve mechanical brainteasers.",
-    accentColor: "#171E1B",
-    dbLink: "https://api.yourdatabase.com/games/puzzle-box",
-    launchUrl: "https://krillion.io",
-    imageUrl: null,
+    time: 3,
+    download: "https://krillion.io",
+    fallbackAccentColor: "#171E1B",
   },
-  {
-    id: "hist-4",
+  "speed-rally": {
+    id: "speed-rally",
     name: "Speed Rally",
+    icon: null,
     description:
       "Off-road dirt tracks with tight hairpins and dynamic weather challenges.",
-    accentColor: "#211916",
-    dbLink: "https://api.yourdatabase.com/games/speed-rally",
-    launchUrl: "https://krillion.io",
-    imageUrl: null,
+    time: 5,
+    download: "https://krillion.io",
+    fallbackAccentColor: "#211916",
   },
-];
+};
 
 // ============================================================================
-// DOMINANT COLOR EXTRACTOR (Zero external packages required)
-// Samples pixel data on Web via an offscreen HTML5 Canvas and darkens slightly
-// so white title/description text always stays crisp and readable.
+// BASE64 IMAGE NORMALIZER & DOMINANT COLOR EXTRACTOR
 // ============================================================================
+function normalizeBase64Uri(icon: string | null): string | null {
+  if (!icon) return null;
+  if (icon.startsWith("data:image/") || icon.startsWith("http")) {
+    return icon;
+  }
+  // Automatically prefixes raw base64 strings from your database
+  return `data:image/png;base64,${icon}`;
+}
+
 function extractDominantColorWeb(
   uri: string,
   fallbackColor: string,
@@ -138,7 +171,6 @@ function extractDominantColorWeb(
           return;
         }
 
-        // Downsample to 24x24 for fast dominant color bucketing
         canvas.width = 24;
         canvas.height = 24;
         ctx.drawImage(img, 0, 0, 24, 24);
@@ -156,12 +188,10 @@ function extractDominantColorWeb(
           const b = data[i + 2];
           const a = data[i + 3];
 
-          // Skip transparent, near-white, or pure-black background pixels
           if (a < 128) continue;
           if (r > 235 && g > 235 && b > 235) continue;
           if (r < 15 && g < 15 && b < 15) continue;
 
-          // Quantize into 32-step buckets to find the most frequent color
           const key = `${Math.round(r / 32) * 32}-${Math.round(g / 32) * 32}-${Math.round(b / 32) * 32
             }`;
           if (!colorBuckets[key]) {
@@ -182,14 +212,12 @@ function extractDominantColorWeb(
           return;
         }
 
-        // Average the dominant bucket and apply a 0.65 shade factor for white-text contrast
         const avgR = Math.round((topBucket.r / topBucket.count) * 0.65);
         const avgG = Math.round((topBucket.g / topBucket.count) * 0.65);
         const avgB = Math.round((topBucket.b / topBucket.count) * 0.65);
 
         resolve(`rgb(${avgR}, ${avgG}, ${avgB})`);
       } catch {
-        // Fallback if remote server blocks CORS pixel reading
         resolve(fallbackColor);
       }
     };
@@ -198,9 +226,36 @@ function extractDominantColorWeb(
   });
 }
 
+function getSubtleCircleColors(baseColor: string): {
+  fill: string;
+  border: string;
+} {
+  let r = 43;
+  let g = 18;
+  let b = 24;
+
+  const hexMatch = baseColor.match(/^#([0-9a-f]{6})$/i);
+  const rgbMatch = baseColor.match(/rgb\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*\)/i);
+
+  if (hexMatch) {
+    const intVal = parseInt(hexMatch[1], 16);
+    r = (intVal >> 16) & 255;
+    g = (intVal >> 8) & 255;
+    b = intVal & 255;
+  } else if (rgbMatch) {
+    r = parseInt(rgbMatch[1], 10);
+    g = parseInt(rgbMatch[2], 10);
+    b = parseInt(rgbMatch[3], 10);
+  }
+
+  return {
+    fill: `rgb(${Math.min(255, r + 9)}, ${Math.min(255, g + 9)}, ${Math.min(255, b + 9)})`,
+    border: `rgb(${Math.min(255, r + 18)}, ${Math.min(255, g + 18)}, ${Math.min(255, b + 18)})`,
+  };
+}
+
 // ============================================================================
 // CUSTOM KRILLION SHRIMP ARTWORK FALLBACK
-// Renders if the remote Krillion image URL fails or is offline
 // ============================================================================
 const KrillionShrimpPlaceholder = () => (
   <View style={styles.krillionArtStage}>
@@ -288,41 +343,224 @@ const HighResCurvedFadeOverlay = ({ color }: { color: string }) => {
   );
 };
 
+// Matches the 411dp Nothing Phone (3a) frame width in _layout.tsx
+const SCREEN_WIDTH = 411;
+
+// Legacy ID bridge so existing index.tsx params ("gotd-1", "hist-2", etc.) still resolve
+const LEGACY_ID_MAP: Record<string, string> = {
+  "gotd-1": "krillion",
+  "gotd-2": "pixel-quest",
+  "gotd-3": "shadow-arena",
+  "gotd-4": "neon-runner",
+  "hist-1": "space-miner",
+  "hist-2": "castle-defense",
+  "hist-3": "puzzle-box",
+  "hist-4": "speed-rally",
+};
+
 export default function Explore() {
   const router = useRouter();
-  const { gameId } = useLocalSearchParams<{ gameId?: string }>();
+  const { gameId, category } = useLocalSearchParams<{
+    gameId?: string;
+    category?: GameCategory;
+  }>();
+
+  const [gamesList, setGamesList] = useState<GameRecord[]>(
+    Object.values(MOCK_GAMES_BY_ID),
+  );
   const [currentIndex, setCurrentIndex] = useState<number>(0);
   const [imageLoadFailed, setImageLoadFailed] = useState<boolean>(false);
   const [dominantColor, setDominantColor] = useState<string>(
-    ALL_GAMES_CATALOG[0].accentColor,
+    MOCK_GAMES_BY_ID.krillion.fallbackAccentColor,
   );
 
+  // Animated values driving the horizontal slide + fade transition
+  const slideX = useRef(new Animated.Value(0)).current;
+  const contentOpacity = useRef(new Animated.Value(1)).current;
+  const isAnimatingRef = useRef<boolean>(false);
+  const gamesLengthRef = useRef<number>(gamesList.length);
+  gamesLengthRef.current = gamesList.length;
+
+  // ============================================================================
+  // 2. DATA LOADER (/games/{category} -> /game/{id})
+  // MODIFY HERE: Swap the mock lookup with real fetch() requests to your API
+  // ============================================================================
   useEffect(() => {
-    if (gameId) {
-      const idx = ALL_GAMES_CATALOG.findIndex((g) => g.id === gameId);
-      if (idx >= 0) setCurrentIndex(idx);
+    let isMounted = true;
+
+    async function loadGamesFromDatabase() {
+      // 1. Resolve list of game IDs from /games/{category} (or all unique IDs)
+      const targetIds: string[] =
+        category && MOCK_GAME_CATEGORIES[category]
+          ? MOCK_GAME_CATEGORIES[category]
+          : Object.keys(MOCK_GAMES_BY_ID);
+
+      // 2. Resolve each /game/{id} record
+      // TODO: Replace with:
+      // const records = await Promise.all(
+      //   targetIds.map((id) => fetch(`${BASE_URL}/game/${id}`).then((r) => r.json()))
+      // );
+      const records: GameRecord[] = targetIds
+        .map((id) => MOCK_GAMES_BY_ID[id])
+        .filter((item): item is GameRecord => Boolean(item));
+
+      if (!isMounted || records.length === 0) return;
+
+      setGamesList(records);
+
+      if (gameId) {
+        const normalizedId = LEGACY_ID_MAP[gameId] || gameId;
+        const idx = records.findIndex((g) => g.id === normalizedId);
+        setCurrentIndex(idx >= 0 ? idx : 0);
+      } else {
+        setCurrentIndex(0);
+      }
     }
-  }, [gameId]);
 
-  const currentGame = ALL_GAMES_CATALOG[currentIndex];
+    loadGamesFromDatabase();
+    return () => {
+      isMounted = false;
+    };
+  }, [category, gameId]);
 
-  // Reset image error state and compute dominant color whenever the active game changes
+  const currentGame = gamesList[currentIndex] || MOCK_GAMES_BY_ID.krillion;
+  const resolvedIconUri = normalizeBase64Uri(currentGame.icon);
+  const circleColors = getSubtleCircleColors(dominantColor);
+
   useEffect(() => {
     setImageLoadFailed(false);
-    setDominantColor(currentGame.accentColor);
+    setDominantColor(currentGame.fallbackAccentColor);
 
-    if (currentGame.imageUrl) {
+    if (resolvedIconUri) {
       extractDominantColorWeb(
-        currentGame.imageUrl,
-        currentGame.accentColor,
+        resolvedIconUri,
+        currentGame.fallbackAccentColor,
       ).then((extracted) => {
         setDominantColor(extracted);
       });
     }
-  }, [currentGame]);
+  }, [currentGame, resolvedIconUri]);
 
   // ============================================================================
-  // 2. NAVIGATION & ACTION HANDLERS
+  // 3. ANIMATED SWIPE TRANSITION (Shared by touch gestures & arrow buttons)
+  // ============================================================================
+  const triggerSlideTransition = (direction: "next" | "prev") => {
+    const total = gamesLengthRef.current;
+    if (isAnimatingRef.current || total <= 1) return;
+    isAnimatingRef.current = true;
+
+    const exitTargetX =
+      direction === "next" ? -SCREEN_WIDTH * 0.65 : SCREEN_WIDTH * 0.65;
+    const enterStartX =
+      direction === "next" ? SCREEN_WIDTH * 0.65 : -SCREEN_WIDTH * 0.65;
+
+    Animated.parallel([
+      Animated.timing(slideX, {
+        toValue: exitTargetX,
+        duration: 180,
+        useNativeDriver: true,
+      }),
+      Animated.timing(contentOpacity, {
+        toValue: 0,
+        duration: 160,
+        useNativeDriver: true,
+      }),
+    ]).start(() => {
+      setCurrentIndex((prev) =>
+        direction === "next"
+          ? (prev + 1) % total
+          : prev === 0
+            ? total - 1
+            : prev - 1,
+      );
+
+      slideX.setValue(enterStartX);
+      Animated.parallel([
+        Animated.spring(slideX, {
+          toValue: 0,
+          tension: 68,
+          friction: 11,
+          useNativeDriver: true,
+        }),
+        Animated.timing(contentOpacity, {
+          toValue: 1,
+          duration: 210,
+          useNativeDriver: true,
+        }),
+      ]).start(() => {
+        isAnimatingRef.current = false;
+      });
+    });
+  };
+
+  // ============================================================================
+  // 4. TOUCH / MOUSE PAN RESPONDER
+  // ============================================================================
+  const panResponder = useRef(
+    PanResponder.create({
+      onMoveShouldSetPanResponder: (_, gestureState) => {
+        return (
+          !isAnimatingRef.current &&
+          Math.abs(gestureState.dx) > 12 &&
+          Math.abs(gestureState.dx) > Math.abs(gestureState.dy) * 1.2
+        );
+      },
+      onPanResponderMove: (_, gestureState) => {
+        slideX.setValue(gestureState.dx);
+        const dragProgress = Math.min(
+          Math.abs(gestureState.dx) / (SCREEN_WIDTH * 0.8),
+          0.6,
+        );
+        contentOpacity.setValue(1 - dragProgress);
+      },
+      onPanResponderRelease: (_, gestureState) => {
+        const swipeThreshold = 65;
+        const velocityThreshold = 0.45;
+
+        if (
+          gestureState.dx < -swipeThreshold ||
+          gestureState.vx < -velocityThreshold
+        ) {
+          triggerSlideTransition("next");
+        } else if (
+          gestureState.dx > swipeThreshold ||
+          gestureState.vx > velocityThreshold
+        ) {
+          triggerSlideTransition("prev");
+        } else {
+          Animated.parallel([
+            Animated.spring(slideX, {
+              toValue: 0,
+              tension: 75,
+              friction: 10,
+              useNativeDriver: true,
+            }),
+            Animated.timing(contentOpacity, {
+              toValue: 1,
+              duration: 150,
+              useNativeDriver: true,
+            }),
+          ]).start();
+        }
+      },
+      onPanResponderTerminate: () => {
+        Animated.parallel([
+          Animated.spring(slideX, {
+            toValue: 0,
+            useNativeDriver: true,
+          }),
+          Animated.timing(contentOpacity, {
+            toValue: 1,
+            duration: 150,
+            useNativeDriver: true,
+          }),
+        ]).start();
+      },
+    }),
+  ).current;
+
+  // ============================================================================
+  // 5. NAVIGATION & ACTION HANDLERS
   // ============================================================================
   const handleBack = () => {
     if (router.canGoBack()) {
@@ -333,17 +571,15 @@ export default function Explore() {
   };
 
   const handlePrevGame = () => {
-    setCurrentIndex((prev) =>
-      prev === 0 ? ALL_GAMES_CATALOG.length - 1 : prev - 1,
-    );
+    triggerSlideTransition("prev");
   };
 
   const handleNextGame = () => {
-    setCurrentIndex((prev) => (prev + 1) % ALL_GAMES_CATALOG.length);
+    triggerSlideTransition("next");
   };
 
   const handlePlayOrInstall = async () => {
-    const targetUrl = currentGame.launchUrl || "https://krillion.io";
+    const targetUrl = currentGame.download || "https://krillion.io";
 
     if (Platform.OS === "web" && typeof window !== "undefined") {
       window.open(targetUrl, "_blank", "noopener,noreferrer");
@@ -359,18 +595,28 @@ export default function Explore() {
   return (
     <SafeAreaView
       style={[styles.container, { backgroundColor: dominantColor }]}
+      {...panResponder.panHandlers}
     >
       {/* ====================================================================
-          RIGHT-SIDE FULL-HEIGHT GAME ICON + INVERTED CURVED FADE
+          RIGHT-SIDE FULL-HEIGHT BASE64 GAME ICON + INVERTED CURVED FADE
           ==================================================================== */}
-      <View style={styles.rightArtWrapper} pointerEvents="none">
-        {currentGame.imageUrl && !imageLoadFailed ? (
+      <Animated.View
+        style={[
+          styles.rightArtWrapper,
+          {
+            opacity: contentOpacity,
+            transform: [{ translateX: Animated.multiply(slideX, 0.45) }],
+          },
+        ]}
+        pointerEvents="none"
+      >
+        {resolvedIconUri && !imageLoadFailed ? (
           <Image
-            source={{ uri: currentGame.imageUrl }}
+            source={{ uri: resolvedIconUri }}
             style={styles.gameIconImage}
             onError={() => setImageLoadFailed(true)}
           />
-        ) : currentGame.id === "gotd-1" ? (
+        ) : currentGame.id === "krillion" ? (
           <KrillionShrimpPlaceholder />
         ) : (
           <View style={styles.placeholderIconBox}>
@@ -379,7 +625,7 @@ export default function Explore() {
         )}
 
         <HighResCurvedFadeOverlay color={dominantColor} />
-      </View>
+      </Animated.View>
 
       {/* ====================================================================
           TOP BAR: <- back
@@ -396,23 +642,55 @@ export default function Explore() {
       </View>
 
       {/* ====================================================================
-          UPPER-LEFT CONTENT: Game name & Game description
+          UPPER-LEFT CONTENT: /game/{id}/name, /time & /description
           ==================================================================== */}
-      <View style={styles.infoBlock}>
+      <Animated.View
+        style={[
+          styles.infoBlock,
+          {
+            opacity: contentOpacity,
+            transform: [{ translateX: slideX }],
+          },
+        ]}
+      >
         <Text style={styles.gameTitle}>{currentGame.name}</Text>
+
+        <View
+          style={[
+            styles.timeBadge,
+            {
+              backgroundColor: circleColors.fill,
+              borderColor: circleColors.border,
+            },
+          ]}
+        >
+          <Text style={styles.timeBadgeText}>{currentGame.time} mins</Text>
+        </View>
+
         <Text style={styles.gameDescription}>{currentGame.description}</Text>
-      </View>
+      </Animated.View>
 
       {/* ====================================================================
-          BOTTOM CONTROLS: <- [ Play / Install ] ->
+          BOTTOM CONTROLS: Aligned on the same level as Play / Install
           ==================================================================== */}
       <View style={styles.bottomControls}>
         <TouchableOpacity
-          style={styles.arrowButton}
+          style={styles.arrowColumnButton}
           activeOpacity={0.7}
           onPress={handlePrevGame}
         >
-          <Text style={styles.arrowText}>←</Text>
+          <View
+            style={[
+              styles.subtleArrowCircle,
+              {
+                backgroundColor: circleColors.fill,
+                borderColor: circleColors.border,
+              },
+            ]}
+          >
+            <Text style={styles.arrowText}>←</Text>
+          </View>
+          <Text style={styles.arrowSubLabel}>back</Text>
         </TouchableOpacity>
 
         <TouchableOpacity
@@ -424,11 +702,22 @@ export default function Explore() {
         </TouchableOpacity>
 
         <TouchableOpacity
-          style={styles.arrowButton}
+          style={styles.arrowColumnButton}
           activeOpacity={0.7}
           onPress={handleNextGame}
         >
-          <Text style={styles.arrowText}>→</Text>
+          <View
+            style={[
+              styles.subtleArrowCircle,
+              {
+                backgroundColor: circleColors.fill,
+                borderColor: circleColors.border,
+              },
+            ]}
+          >
+            <Text style={styles.arrowText}>→</Text>
+          </View>
+          <Text style={styles.arrowSubLabel}>next</Text>
         </TouchableOpacity>
       </View>
     </SafeAreaView>
@@ -436,14 +725,13 @@ export default function Explore() {
 }
 
 // ============================================================================
-// 3. STYLES
+// 6. STYLES
 // ============================================================================
 const styles = StyleSheet.create({
   container: {
     flex: 1,
     paddingTop: 24,
   },
-  // Right-side Full-Height Icon & Fade Styles
   rightArtWrapper: {
     position: "absolute",
     top: 0,
@@ -456,7 +744,6 @@ const styles = StyleSheet.create({
     height: "100%",
     resizeMode: "cover",
   },
-  // Krillion Shrimp Artwork Stage
   krillionArtStage: {
     width: "100%",
     height: "100%",
@@ -518,7 +805,6 @@ const styles = StyleSheet.create({
     height: "36%",
     flexDirection: "column",
   },
-  // Top Back Button Styles
   topBar: {
     paddingHorizontal: 24,
     marginBottom: 28,
@@ -541,7 +827,6 @@ const styles = StyleSheet.create({
     color: "#FFFFFF",
     fontWeight: "500",
   },
-  // Game Title & Description Styles
   infoBlock: {
     paddingHorizontal: 24,
     maxWidth: "78%",
@@ -551,14 +836,26 @@ const styles = StyleSheet.create({
     fontSize: 34,
     fontWeight: "800",
     color: "#FFFFFF",
-    marginBottom: 14,
+    marginBottom: 8,
+  },
+  timeBadge: {
+    alignSelf: "flex-start",
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+    borderRadius: 10,
+    borderWidth: 1,
+    marginBottom: 12,
+  },
+  timeBadgeText: {
+    fontSize: 13,
+    fontWeight: "600",
+    color: "#E2E6EE",
   },
   gameDescription: {
     fontSize: 17,
     lineHeight: 24,
     color: "#F3E8EA",
   },
-  // Bottom <- [ Play / Install ] -> Controls
   bottomControls: {
     marginTop: "auto",
     flexDirection: "row",
@@ -568,16 +865,31 @@ const styles = StyleSheet.create({
     paddingBottom: 28,
     zIndex: 10,
   },
-  arrowButton: {
-    width: 48,
-    height: 54,
-    justifyContent: "center",
+  arrowColumnButton: {
+    width: 56,
     alignItems: "center",
+    justifyContent: "center",
+  },
+  subtleArrowCircle: {
+    width: 44,
+    height: 44,
+    borderRadius: 22,
+    borderWidth: 1,
+    alignItems: "center",
+    justifyContent: "center",
   },
   arrowText: {
-    fontSize: 30,
+    fontSize: 24,
     color: "#FFFFFF",
     fontWeight: "600",
+    lineHeight: 26,
+  },
+  arrowSubLabel: {
+    fontSize: 13,
+    fontWeight: "600",
+    color: "#E2E6EE",
+    marginTop: 4,
+    letterSpacing: 0.4,
   },
   playInstallButton: {
     flex: 1,
