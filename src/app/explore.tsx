@@ -2,6 +2,7 @@ import { useLocalSearchParams, useRouter } from "expo-router";
 import { useEffect, useState } from "react";
 import {
   Image,
+  Linking,
   Platform,
   SafeAreaView,
   StyleSheet,
@@ -17,8 +18,9 @@ interface ExploreGameItem {
   id: string;
   name: string;
   description: string;
-  accentColor: string; // Solid dark color on the left & bottom curve
+  accentColor: string; // Automatically updated from the image's dominant color when imageUrl is loaded
   dbLink: string;
+  launchUrl: string; // Opens when Play / Install is pressed
   imageUrl: string | null;
 }
 
@@ -29,12 +31,14 @@ interface ExploreGameItem {
 const ALL_GAMES_CATALOG: ExploreGameItem[] = [
   {
     id: "gotd-1",
-    name: "Cyber Drift",
+    name: "Krillion",
     description:
-      "High-speed neon street racing. Dodge traffic, drift tight corners, and beat the clock.",
-    accentColor: "#141824",
-    dbLink: "https://api.yourdatabase.com/games/cyber-drift",
-    imageUrl: null,
+      "Play as the Krillion shrimp! Navigate vibrant ocean currents, dodge deep-sea predators, and collect bioluminescent plankton in this fast-paced underwater adventure.",
+    accentColor: "#2B1218", // Rich deep-crimson shrimp fallback color (auto-updates if imageUrl is set)
+    dbLink: "https://api.yourdatabase.com/games/krillion",
+    launchUrl: "https://krillion.io",
+    // MODIFY HERE: Point to your Krillion shrimp image URL or local asset (e.g., require("../../assets/krillion.png"))
+    imageUrl: "https://krillion.io/favicon.ico",
   },
   {
     id: "gotd-2",
@@ -43,6 +47,7 @@ const ALL_GAMES_CATALOG: ExploreGameItem[] = [
       "Explore retro dungeons, collect ancient relics, and defeat pixel bosses in bite-sized runs.",
     accentColor: "#1C1826",
     dbLink: "https://api.yourdatabase.com/games/pixel-quest",
+    launchUrl: "https://krillion.io",
     imageUrl: null,
   },
   {
@@ -52,6 +57,7 @@ const ALL_GAMES_CATALOG: ExploreGameItem[] = [
       "Fast-paced tactical duels in the dark. Outsmart your opponent in under three minutes.",
     accentColor: "#181C1E",
     dbLink: "https://api.yourdatabase.com/games/shadow-arena",
+    launchUrl: "https://krillion.io",
     imageUrl: null,
   },
   {
@@ -61,6 +67,7 @@ const ALL_GAMES_CATALOG: ExploreGameItem[] = [
       "Endless rooftop parkour across a glowing cyberpunk skyline with one-tap controls.",
     accentColor: "#131F24",
     dbLink: "https://api.yourdatabase.com/games/neon-runner",
+    launchUrl: "https://krillion.io",
     imageUrl: null,
   },
   {
@@ -70,6 +77,7 @@ const ALL_GAMES_CATALOG: ExploreGameItem[] = [
       "Drill deep into asteroids, upgrade your laser rig, and haul rare minerals back to base.",
     accentColor: "#151922",
     dbLink: "https://api.yourdatabase.com/games/space-miner",
+    launchUrl: "https://krillion.io",
     imageUrl: null,
   },
   {
@@ -79,6 +87,7 @@ const ALL_GAMES_CATALOG: ExploreGameItem[] = [
       "Build archers and catapults to hold the gates against waves of incoming raiders.",
     accentColor: "#1F1A17",
     dbLink: "https://api.yourdatabase.com/games/castle-defense",
+    launchUrl: "https://krillion.io",
     imageUrl: null,
   },
   {
@@ -88,6 +97,7 @@ const ALL_GAMES_CATALOG: ExploreGameItem[] = [
       "Rotate gears, unlock hidden latches, and solve mechanical brainteasers.",
     accentColor: "#171E1B",
     dbLink: "https://api.yourdatabase.com/games/puzzle-box",
+    launchUrl: "https://krillion.io",
     imageUrl: null,
   },
   {
@@ -97,13 +107,111 @@ const ALL_GAMES_CATALOG: ExploreGameItem[] = [
       "Off-road dirt tracks with tight hairpins and dynamic weather challenges.",
     accentColor: "#211916",
     dbLink: "https://api.yourdatabase.com/games/speed-rally",
+    launchUrl: "https://krillion.io",
     imageUrl: null,
   },
 ];
 
 // ============================================================================
+// DOMINANT COLOR EXTRACTOR (Zero external packages required)
+// Samples pixel data on Web via an offscreen HTML5 Canvas and darkens slightly
+// so white title/description text always stays crisp and readable.
+// ============================================================================
+function extractDominantColorWeb(
+  uri: string,
+  fallbackColor: string,
+): Promise<string> {
+  return new Promise((resolve) => {
+    if (Platform.OS !== "web" || typeof document === "undefined") {
+      resolve(fallbackColor);
+      return;
+    }
+
+    const img = new window.Image();
+    img.crossOrigin = "Anonymous";
+    img.onload = () => {
+      try {
+        const canvas = document.createElement("canvas");
+        const ctx = canvas.getContext("2d");
+        if (!ctx) {
+          resolve(fallbackColor);
+          return;
+        }
+
+        // Downsample to 24x24 for fast dominant color bucketing
+        canvas.width = 24;
+        canvas.height = 24;
+        ctx.drawImage(img, 0, 0, 24, 24);
+        const { data } = ctx.getImageData(0, 0, 24, 24);
+
+        const colorBuckets: Record<
+          string,
+          { count: number; r: number; g: number; b: number }
+        > = {};
+        let topBucket = { count: 0, r: 43, g: 18, b: 24 };
+
+        for (let i = 0; i < data.length; i += 4) {
+          const r = data[i];
+          const g = data[i + 1];
+          const b = data[i + 2];
+          const a = data[i + 3];
+
+          // Skip transparent, near-white, or pure-black background pixels
+          if (a < 128) continue;
+          if (r > 235 && g > 235 && b > 235) continue;
+          if (r < 15 && g < 15 && b < 15) continue;
+
+          // Quantize into 32-step buckets to find the most frequent color
+          const key = `${Math.round(r / 32) * 32}-${Math.round(g / 32) * 32}-${Math.round(b / 32) * 32
+            }`;
+          if (!colorBuckets[key]) {
+            colorBuckets[key] = { count: 0, r: 0, g: 0, b: 0 };
+          }
+          colorBuckets[key].count += 1;
+          colorBuckets[key].r += r;
+          colorBuckets[key].g += g;
+          colorBuckets[key].b += b;
+
+          if (colorBuckets[key].count > topBucket.count) {
+            topBucket = colorBuckets[key];
+          }
+        }
+
+        if (topBucket.count === 0) {
+          resolve(fallbackColor);
+          return;
+        }
+
+        // Average the dominant bucket and apply a 0.65 shade factor for white-text contrast
+        const avgR = Math.round((topBucket.r / topBucket.count) * 0.65);
+        const avgG = Math.round((topBucket.g / topBucket.count) * 0.65);
+        const avgB = Math.round((topBucket.b / topBucket.count) * 0.65);
+
+        resolve(`rgb(${avgR}, ${avgG}, ${avgB})`);
+      } catch {
+        // Fallback if remote server blocks CORS pixel reading
+        resolve(fallbackColor);
+      }
+    };
+    img.onerror = () => resolve(fallbackColor);
+    img.src = uri;
+  });
+}
+
+// ============================================================================
+// CUSTOM KRILLION SHRIMP ARTWORK FALLBACK
+// Renders if the remote Krillion image URL fails or is offline
+// ============================================================================
+const KrillionShrimpPlaceholder = () => (
+  <View style={styles.krillionArtStage}>
+    <View style={styles.krillionGlowRing} />
+    <Text style={styles.krillionEmoji}>🦐</Text>
+    <Text style={styles.krillionBadgeText}>KRILLION</Text>
+  </View>
+);
+
+// ============================================================================
 // HIGH-RESOLUTION SIDE + INVERTED BOTTOM-UP CURVED FADE OVERLAY
-// Pulled further to the left so the artwork/icon reveals earlier across the screen
 // ============================================================================
 const HORIZONTAL_STEPS = 64;
 const BOTTOM_CURVE_STEPS = 48;
@@ -112,7 +220,6 @@ const HighResCurvedFadeOverlay = ({ color }: { color: string }) => {
   if (Platform.OS === "web") {
     return (
       <>
-        {/* 1. Pulled left: solid strip ends earlier (6%) and fades out by 78% */}
         <View
           style={[
             styles.fullOverlay,
@@ -122,7 +229,6 @@ const HighResCurvedFadeOverlay = ({ color }: { color: string }) => {
             },
           ]}
         />
-        {/* 2. Inverted curve pulled left (centered at 84% X) */}
         <View
           style={[
             styles.fullOverlay,
@@ -138,7 +244,6 @@ const HighResCurvedFadeOverlay = ({ color }: { color: string }) => {
 
   return (
     <>
-      {/* 1. Native horizontal fade pulled left (higher power curve drops opacity earlier) */}
       <View style={styles.nativeFadeRow}>
         {Array.from({ length: HORIZONTAL_STEPS }).map((_, index) => {
           const progress = index / (HORIZONTAL_STEPS - 1);
@@ -158,7 +263,6 @@ const HighResCurvedFadeOverlay = ({ color }: { color: string }) => {
         })}
       </View>
 
-      {/* 2. Native inverted curve pulled left */}
       <View style={styles.nativeBottomCurveWrapper}>
         {Array.from({ length: BOTTOM_CURVE_STEPS }).map((_, index) => {
           const progress = index / (BOTTOM_CURVE_STEPS - 1);
@@ -188,6 +292,10 @@ export default function Explore() {
   const router = useRouter();
   const { gameId } = useLocalSearchParams<{ gameId?: string }>();
   const [currentIndex, setCurrentIndex] = useState<number>(0);
+  const [imageLoadFailed, setImageLoadFailed] = useState<boolean>(false);
+  const [dominantColor, setDominantColor] = useState<string>(
+    ALL_GAMES_CATALOG[0].accentColor,
+  );
 
   useEffect(() => {
     if (gameId) {
@@ -197,6 +305,21 @@ export default function Explore() {
   }, [gameId]);
 
   const currentGame = ALL_GAMES_CATALOG[currentIndex];
+
+  // Reset image error state and compute dominant color whenever the active game changes
+  useEffect(() => {
+    setImageLoadFailed(false);
+    setDominantColor(currentGame.accentColor);
+
+    if (currentGame.imageUrl) {
+      extractDominantColorWeb(
+        currentGame.imageUrl,
+        currentGame.accentColor,
+      ).then((extracted) => {
+        setDominantColor(extracted);
+      });
+    }
+  }, [currentGame]);
 
   // ============================================================================
   // 2. NAVIGATION & ACTION HANDLERS
@@ -219,33 +342,43 @@ export default function Explore() {
     setCurrentIndex((prev) => (prev + 1) % ALL_GAMES_CATALOG.length);
   };
 
-  const handlePlayOrInstall = () => {
-    console.log("Play / Install pressed for:", currentGame.name);
-    console.log("Future Database Endpoint:", currentGame.dbLink);
+  const handlePlayOrInstall = async () => {
+    const targetUrl = currentGame.launchUrl || "https://krillion.io";
 
-    // TODO: Connect your game launch URL, deep link, or install logic here
+    if (Platform.OS === "web" && typeof window !== "undefined") {
+      window.open(targetUrl, "_blank", "noopener,noreferrer");
+      return;
+    }
+
+    const supported = await Linking.canOpenURL(targetUrl);
+    if (supported) {
+      await Linking.openURL(targetUrl);
+    }
   };
 
   return (
     <SafeAreaView
-      style={[styles.container, { backgroundColor: currentGame.accentColor }]}
+      style={[styles.container, { backgroundColor: dominantColor }]}
     >
       {/* ====================================================================
-          RIGHT-SIDE FULL-HEIGHT GAME ICON + INVERTED CURVED FADE (Pulled Left)
+          RIGHT-SIDE FULL-HEIGHT GAME ICON + INVERTED CURVED FADE
           ==================================================================== */}
       <View style={styles.rightArtWrapper} pointerEvents="none">
-        {currentGame.imageUrl ? (
+        {currentGame.imageUrl && !imageLoadFailed ? (
           <Image
             source={{ uri: currentGame.imageUrl }}
             style={styles.gameIconImage}
+            onError={() => setImageLoadFailed(true)}
           />
+        ) : currentGame.id === "gotd-1" ? (
+          <KrillionShrimpPlaceholder />
         ) : (
           <View style={styles.placeholderIconBox}>
             <Text style={styles.placeholderIconText}>game icon</Text>
           </View>
         )}
 
-        <HighResCurvedFadeOverlay color={currentGame.accentColor} />
+        <HighResCurvedFadeOverlay color={dominantColor} />
       </View>
 
       {/* ====================================================================
@@ -310,7 +443,7 @@ const styles = StyleSheet.create({
     flex: 1,
     paddingTop: 24,
   },
-  // Right-side Full-Height Icon & Fade Styles (widened from 75% to 84% to pull left)
+  // Right-side Full-Height Icon & Fade Styles
   rightArtWrapper: {
     position: "absolute",
     top: 0,
@@ -322,6 +455,32 @@ const styles = StyleSheet.create({
     width: "100%",
     height: "100%",
     resizeMode: "cover",
+  },
+  // Krillion Shrimp Artwork Stage
+  krillionArtStage: {
+    width: "100%",
+    height: "100%",
+    backgroundColor: "#8C2636",
+    justifyContent: "center",
+    alignItems: "center",
+  },
+  krillionGlowRing: {
+    position: "absolute",
+    width: 240,
+    height: 240,
+    borderRadius: 120,
+    backgroundColor: "#FF5E6C",
+    opacity: 0.25,
+  },
+  krillionEmoji: {
+    fontSize: 132,
+    marginBottom: 12,
+  },
+  krillionBadgeText: {
+    color: "#FFD4D9",
+    fontSize: 18,
+    fontWeight: "800",
+    letterSpacing: 4,
   },
   placeholderIconBox: {
     width: "100%",
@@ -397,7 +556,7 @@ const styles = StyleSheet.create({
   gameDescription: {
     fontSize: 17,
     lineHeight: 24,
-    color: "#E2E6EE",
+    color: "#F3E8EA",
   },
   // Bottom <- [ Play / Install ] -> Controls
   bottomControls: {
@@ -424,7 +583,7 @@ const styles = StyleSheet.create({
     flex: 1,
     height: 58,
     marginHorizontal: 10,
-    backgroundColor: "#D8DDE2",
+    backgroundColor: "#F5E6E8",
     borderRadius: 16,
     borderWidth: 1.5,
     borderColor: "#FFFFFF",
@@ -434,6 +593,6 @@ const styles = StyleSheet.create({
   playInstallText: {
     fontSize: 20,
     fontWeight: "700",
-    color: "#111111",
+    color: "#1A0A0D",
   },
 });
