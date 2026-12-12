@@ -476,32 +476,6 @@ static void on_server_stop(void *arg) { (void)arg;
 }
 
 
-static void seed_mock_data(database_t *database) {
-    const char *mock_sql =
-        "BEGIN TRANSACTION;"
-        "INSERT OR IGNORE INTO games (name, description, icon, time, download) VALUES "
-        "  ('Coffee Break Dash', 'A fast 5-minute arcade runner.', NULL, 300, 'https://example.com/dl/coffee-dash.zip'),"
-        "  ('Pocket Tactics', 'Quick turn-based skirmishes.', NULL, 600, 'https://example.com/dl/pocket-tactics.zip'),"
-        "  ('Valley of Echoes', 'A 30-minute narrative puzzle adventure.', NULL, 1800, 'https://example.com/dl/valley-echoes.zip'),"
-        "  ('Starfall Odyssey', 'An epic multi-hour space RPG.', NULL, 14400, 'https://example.com/dl/starfall-odyssey.zip');"
-        "INSERT OR IGNORE INTO game_tag (game_id, tag_id) VALUES "
-        "  ((SELECT id FROM games WHERE name = 'Coffee Break Dash'), (SELECT id FROM tags WHERE name = 'short')),"
-        "  ((SELECT id FROM games WHERE name = 'Pocket Tactics'),    (SELECT id FROM tags WHERE name = 'short')),"
-        "  ((SELECT id FROM games WHERE name = 'Valley of Echoes'),  (SELECT id FROM tags WHERE name = 'mid')),"
-        "  ((SELECT id FROM games WHERE name = 'Starfall Odyssey'),  (SELECT id FROM tags WHERE name = 'long')),"
-        "  ((SELECT id FROM games WHERE name = 'Coffee Break Dash'), (SELECT id FROM tags WHERE name = 'daily'));"
-        "COMMIT;";
-
-    char *err_msg = NULL;
-    pthread_mutex_lock(&database->lock);
-    if (sqlite3_exec(database->handle, mock_sql, NULL, NULL, &err_msg) != SQLITE_OK) {
-        fprintf(stderr, "Mock data insertion failed: %s\n", err_msg);
-        sqlite3_free(err_msg);
-        sqlite3_exec(database->handle, "ROLLBACK;", NULL, NULL, NULL);
-    }
-    pthread_mutex_unlock(&database->lock);
-}
-
 int main(void) {
     /*
     if (foss_finder_sync(FOSS_DB_DEFAULT_PATH) != 0) {
@@ -513,7 +487,6 @@ int main(void) {
         fprintf(stderr, "Database initialization failed\n");
         return 1;
     }
-    seed_mock_data(&db);
 
     fio_state_callback_add(FIO_CALL_AT_EXIT, on_server_stop, NULL);
     if (!fio_http_listen("http://0.0.0.0:3000", .on_http = on_http_request)) {
