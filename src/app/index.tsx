@@ -35,7 +35,7 @@ export default function HomeScreen() {
         <ThemedView style={styles.heroSection}>
           <AnimatedIcon />
           <ThemedText type="title" style={styles.title}>
-            Welcome to&nbsp; A cheasy hackaton :D
+            Welcome to&nbsp; A cheasy hackaton :D 67
           </ThemedText>
         </ThemedView>
 

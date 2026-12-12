@@ -1,9 +1,33 @@
 import { Image } from 'expo-image';
+import { useSyncExternalStore, type ComponentProps, type ReactNode } from 'react';
 import { StyleSheet, View } from 'react-native';
 import Animated, { Keyframe, Easing } from 'react-native-reanimated';
 
 import classes from './animated-icon.module.css';
+
 const DURATION = 300;
+const subscribeToHydration = () => () => {};
+const getHydrationSnapshot = () => true;
+const getServerHydrationSnapshot = () => false;
+
+type EntranceViewProps = {
+  children: ReactNode;
+  entering: NonNullable<ComponentProps<typeof Animated.View>['entering']>;
+  hydrated: boolean;
+  style: ComponentProps<typeof View>['style'];
+};
+
+function EntranceView({ children, entering, hydrated, style }: EntranceViewProps) {
+  if (!hydrated) {
+    return <View style={style}>{children}</View>;
+  }
+
+  return (
+    <Animated.View entering={entering} style={style}>
+      {children}
+    </Animated.View>
+  );
+}
 
 export function AnimatedSplashOverlay() {
   return null;
@@ -55,19 +79,34 @@ const glowKeyframe = new Keyframe({
 });
 
 export function AnimatedIcon() {
+  const hydrated = useSyncExternalStore(
+    subscribeToHydration,
+    getHydrationSnapshot,
+    getServerHydrationSnapshot,
+  );
+
   return (
     <View style={styles.iconContainer}>
-      <Animated.View entering={glowKeyframe.duration(60 * 1000 * 4)} style={styles.glow}>
+      <EntranceView
+        entering={glowKeyframe.duration(60 * 1000 * 4)}
+        hydrated={hydrated}
+        style={styles.glow}>
         <Image style={styles.glow} source={require('@/assets/images/logo-glow.png')} />
-      </Animated.View>
+      </EntranceView>
 
-      <Animated.View style={styles.background} entering={keyframe.duration(DURATION)}>
+      <EntranceView
+        style={styles.background}
+        entering={keyframe.duration(DURATION)}
+        hydrated={hydrated}>
         <div className={classes.expoLogoBackground} />
-      </Animated.View>
+      </EntranceView>
 
-      <Animated.View style={styles.imageContainer} entering={logoKeyframe.duration(DURATION)}>
+      <EntranceView
+        style={styles.imageContainer}
+        entering={logoKeyframe.duration(DURATION)}
+        hydrated={hydrated}>
         <Image style={styles.image} source={require('@/assets/images/expo-logo.png')} />
-      </Animated.View>
+      </EntranceView>
     </View>
   );
 }
