@@ -9,6 +9,8 @@
 
 #define DATABASE_IMPL
 #include "database.h"
+#define FOSS_FINDER_IMPL
+#include "foss_finder.h"
 #define ADMIN_IMPL
 #include "admin.h"
 
@@ -501,6 +503,12 @@ static void seed_mock_data(database_t *database) {
 }
 
 int main(void) {
+    /*
+    if (foss_finder_sync(FOSS_DB_DEFAULT_PATH) != 0) {
+        fprintf(stderr, "Warning: FOSS scratch-pad sync failed\n");
+    }
+    */
+
     if (database_init(&db, "./experience_garden.db") != 0) {
         fprintf(stderr, "Database initialization failed\n");
         return 1;

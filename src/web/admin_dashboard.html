@@ -15,130 +15,179 @@
 </header>
 
 <main>
-    <section aria-labelledby="game-heading">
-        <div class="sec-head">
-            <h2 id="game-heading">Game</h2>
-            <div class="sec-tools">
-                {{GAME_RESET_LINK}}
-                <button type="button" onclick="document.getElementById('db-picker').showModal()">
-                    Select from database
-                </button>
+    <!-- Tab Navigation -->
+    <div class="tabs" role="tablist">
+        <button type="button" class="tab-btn" data-tab="main" onclick="switchTab('main')">
+            Manage Games &amp; Tags
+        </button>
+        <button type="button" class="tab-btn" data-tab="foss" onclick="switchTab('foss')">
+            FOSS Scratch-Pad
+        </button>
+    </div>
+
+    <!-- Tab 1: Existing Main Dashboard (Games, Tags, Game-Tag Associations) -->
+    <div id="tab-main" class="tab-panel">
+        <section aria-labelledby="game-heading">
+            <div class="sec-head">
+                <h2 id="game-heading">Game</h2>
+                <div class="sec-tools">
+                    {{GAME_RESET_LINK}}
+                    <button type="button" onclick="document.getElementById('db-picker').showModal()">
+                        Select from database
+                    </button>
+                </div>
             </div>
-        </div>
 
-        {{GAME_BANNER}}
+            {{GAME_BANNER}}
 
-        <form method="POST" action="/admin/game">
-            <input type="hidden" name="id" value="{{GAME_ID}}">
-            <div class="grid">
+            <form method="POST" action="/admin/game">
+                <input type="hidden" name="id" value="{{GAME_ID}}">
+                <div class="grid">
+                    <div class="field">
+                        <label for="g-id">ID <span class="hint">(read-only)</span></label>
+                        <input id="g-id" type="text" value="{{GAME_ID}}" placeholder="(auto-assigned on create)" readonly>
+                    </div>
+                    <div class="field">
+                        <label for="g-name">Name *</label>
+                        <input id="g-name" name="name" type="text" value="{{GAME_NAME}}" required>
+                    </div>
+                    <div class="field">
+                        <label for="g-time">Time <span class="hint">(seconds, optional)</span></label>
+                        <input id="g-time" name="time" type="number" min="0" step="1" value="{{GAME_TIME}}" placeholder="e.g. 300">
+                    </div>
+                    <div class="field">
+                        <label for="g-dl">Download URL *</label>
+                        <input id="g-dl" name="download" type="text" value="{{GAME_DOWNLOAD}}" required placeholder="https://...">
+                    </div>
+                    <div class="field full">
+                        <label for="g-desc">Description <span class="hint">(optional)</span></label>
+                        <textarea id="g-desc" name="description" rows="3">{{GAME_DESCRIPTION}}</textarea>
+                    </div>
+                    <div class="field full">
+                        <label for="g-img">Image <span class="hint">(disabled — defaults to NULL)</span></label>
+                        <input id="g-img" type="file" disabled>
+                    </div>
+                </div>
+                <div class="actions">
+                    <div>{{GAME_DELETE_BTN}}</div>
+                    <button class="primary" type="submit">{{GAME_SUBMIT_LABEL}}</button>
+                </div>
+            </form>
+        </section>
+
+        <section id="tags-section" aria-labelledby="tags-heading">
+            <div class="sec-head">
+                <h2 id="tags-heading">Tags</h2>
+                <div class="sec-tools">
+                    {{TAG_RESET_LINK}}
+                    <button type="button" onclick="document.getElementById('tag-picker').showModal()">
+                        Select from database
+                    </button>
+                </div>
+            </div>
+
+            {{TAG_BANNER}}
+
+            <form method="POST" action="/admin/tag">
+                <input type="hidden" name="id" value="{{TAG_ID}}">
+                <div class="grid">
+                    <div class="field">
+                        <label for="t-id">ID <span class="hint">(read-only)</span></label>
+                        <input id="t-id" type="text" value="{{TAG_ID}}" placeholder="(auto-assigned on create)" readonly>
+                    </div>
+                    <div class="field">
+                        <label for="t-name">Name *</label>
+                        <input id="t-name" name="name" type="text" value="{{TAG_NAME}}" required>
+                    </div>
+                </div>
+                <div class="actions">
+                    <div>{{TAG_DELETE_BTN}}</div>
+                    <button class="primary" type="submit">{{TAG_SUBMIT_LABEL}}</button>
+                </div>
+            </form>
+        </section>
+
+        <section id="game-tags-section" class="card">
+            <div class="section-header">
+                <h2>Game-Tag Associations</h2>
+            </div>
+
+            {{GT_BANNER}}
+
+            <form method="POST" action="/admin/game-tag">
                 <div class="field">
-                    <label for="g-id">ID <span class="hint">(read-only)</span></label>
-                    <input id="g-id" type="text" value="{{GAME_ID}}" placeholder="(auto-assigned on create)" readonly>
+                    <label for="gt-game-id">Game</label>
+                    <select id="gt-game-id" name="game_id" required>
+                        <option value="">-- Select a game --</option>
+                        {{GT_GAME_OPTIONS}}
+                    </select>
                 </div>
+
                 <div class="field">
-                    <label for="g-name">Name *</label>
-                    <input id="g-name" name="name" type="text" value="{{GAME_NAME}}" required>
+                    <label for="gt-tag-id">Tag</label>
+                    <select id="gt-tag-id" name="tag_id" required>
+                        <option value="">-- Select a tag --</option>
+                        {{GT_TAG_OPTIONS}}
+                    </select>
                 </div>
-                <div class="field">
-                    <label for="g-time">Time <span class="hint">(seconds, optional)</span></label>
-                    <input id="g-time" name="time" type="number" min="0" step="1" value="{{GAME_TIME}}" placeholder="e.g. 300">
+
+                <div class="actions">
+                    <button class="primary" type="submit">Add Association</button>
                 </div>
-                <div class="field">
-                    <label for="g-dl">Download URL *</label>
-                    <input id="g-dl" name="download" type="text" value="{{GAME_DOWNLOAD}}" required placeholder="https://...">
-                </div>
-                <div class="field full">
-                    <label for="g-desc">Description <span class="hint">(optional)</span></label>
-                    <textarea id="g-desc" name="description" rows="3">{{GAME_DESCRIPTION}}</textarea>
-                </div>
-                <div class="field full">
-                    <label for="g-img">Image <span class="hint">(disabled — defaults to NULL)</span></label>
-                    <input id="g-img" type="file" disabled>
-                </div>
+            </form>
+
+            <hr>
+
+            <table>
+                <thead>
+                <tr>
+                    <th>Game</th>
+                    <th>Tag</th>
+                    <th>Action</th>
+                </tr>
+                </thead>
+                <tbody>
+                {{GT_ROWS}}
+                </tbody>
+            </table>
+        </section>
+    </div>
+
+    <!-- Tab 2: FOSS Scratch-Pad Browser -->
+    <div id="tab-foss" class="tab-panel" hidden>
+        <section class="card">
+            <h2>FOSS Scratch-Pad Games</h2>
+            <p class="hint">
+                Browse scraped F-Droid games. Selecting a game returns to the main tab and pre-fills
+                Name, Description, and Download URL.
+            </p>
+
+            <form method="GET" action="/admin" class="search-bar" style="display:flex; gap:0.5rem; margin-bottom:1rem;">
+                <input type="text" name="foss_q" value="{{FOSS_QUERY}}"
+                       placeholder="Search name, category, description (e.g. puzzle OR chess)..."
+                       style="flex:1;">
+                <button type="submit" class="primary">Search</button>
+                <a class="btn-link" href="/admin?foss_q=">Reset</a>
+            </form>
+
+            <div class="table-wrap">
+                <table>
+                    <thead>
+                    <tr>
+                        <th>Game</th>
+                        <th>Categories</th>
+                        <th>Summary</th>
+                        <th>Source</th>
+                        <th>Action</th>
+                    </tr>
+                    </thead>
+                    <tbody>
+                    {{FOSS_ROWS}}
+                    </tbody>
+                </table>
             </div>
-            <div class="actions">
-                <div>{{GAME_DELETE_BTN}}</div>
-                <button class="primary" type="submit">{{GAME_SUBMIT_LABEL}}</button>
-            </div>
-        </form>
-    </section>
-
-    <section id="tags-section" aria-labelledby="tags-heading">
-        <div class="sec-head">
-            <h2 id="tags-heading">Tags</h2>
-            <div class="sec-tools">
-                {{TAG_RESET_LINK}}
-                <button type="button" onclick="document.getElementById('tag-picker').showModal()">
-                    Select from database
-                </button>
-            </div>
-        </div>
-
-        {{TAG_BANNER}}
-
-        <form method="POST" action="/admin/tag">
-            <input type="hidden" name="id" value="{{TAG_ID}}">
-            <div class="grid">
-                <div class="field">
-                    <label for="t-id">ID <span class="hint">(read-only)</span></label>
-                    <input id="t-id" type="text" value="{{TAG_ID}}" placeholder="(auto-assigned on create)" readonly>
-                </div>
-                <div class="field">
-                    <label for="t-name">Name *</label>
-                    <input id="t-name" name="name" type="text" value="{{TAG_NAME}}" required>
-                </div>
-            </div>
-            <div class="actions">
-                <div>{{TAG_DELETE_BTN}}</div>
-                <button class="primary" type="submit">{{TAG_SUBMIT_LABEL}}</button>
-            </div>
-        </form>
-    </section>
-
-    <section id="game-tags-section" class="card">
-        <div class="section-header">
-            <h2>Game-Tag Associations</h2>
-        </div>
-
-        {{GT_BANNER}}
-
-        <form method="POST" action="/admin/game-tag">
-            <div class="field">
-                <label for="gt-game-id">Game</label>
-                <select id="gt-game-id" name="game_id" required>
-                    <option value="">-- Select a game --</option>
-                    {{GT_GAME_OPTIONS}}
-                </select>
-            </div>
-
-            <div class="field">
-                <label for="gt-tag-id">Tag</label>
-                <select id="gt-tag-id" name="tag_id" required>
-                    <option value="">-- Select a tag --</option>
-                    {{GT_TAG_OPTIONS}}
-                </select>
-            </div>
-
-            <div class="actions">
-                <button class="primary" type="submit">Add Association</button>
-            </div>
-        </form>
-
-        <hr>
-
-        <table>
-            <thead>
-            <tr>
-                <th>Game</th>
-                <th>Tag</th>
-                <th>Action</th>
-            </tr>
-            </thead>
-            <tbody>
-            {{GT_ROWS}}
-            </tbody>
-        </table>
-    </section>
+        </section>
+    </div>
 
     <dialog id="db-picker" aria-labelledby="picker-title">
         <h3 id="picker-title">Select Game from Database</h3>
@@ -150,5 +199,16 @@
         {{TAG_DIALOG_INNER}}
     </dialog>
 </main>
+
+<script>
+    function switchTab(tab) {
+        document.getElementById('tab-main').hidden = (tab !== 'main');
+        document.getElementById('tab-foss').hidden = (tab !== 'foss');
+        document.querySelectorAll('.tab-btn').forEach(btn => {
+            btn.classList.toggle('active', btn.dataset.tab === tab);
+        });
+    }
+    switchTab('{{ACTIVE_TAB}}');
+</script>
 </body>
 </html>

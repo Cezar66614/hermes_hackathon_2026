@@ -798,11 +798,78 @@ static void admin___build_game_tag_list_html(database_t *db, char *out_html, siz
     }
 }
 
+/* Builds HTML rows for the FOSS scratch-pad tab */
+static fio_str_info_s admin___build_foss_rows_html(const char *query) {
+    fio_str_info_s out = {0};
+    foss_game_t *games = NULL;
+    int count = foss_finder_search(FOSS_DB_DEFAULT_PATH, query, 100, &games);
+
+    if (count < 0) {
+        const char *msg =
+            "<tr><td colspan=\"5\" class=\"hint\">"
+            "Scratch-pad database (<code>foss_games.db</code>) not found or unreadable. "
+            "Run the scraper first.</td></tr>";
+        fio_string_write(&out, FIO_STRING_REALLOC, msg, strlen(msg));
+        return out;
+    }
+
+    if (count == 0) {
+        const char *msg =
+            "<tr><td colspan=\"5\" class=\"hint\">No matching FOSS games found.</td></tr>";
+        fio_string_write(&out, FIO_STRING_REALLOC, msg, strlen(msg));
+        return out;
+    }
+
+    for (int i = 0; i < count; i++) {
+        char esc_pkg[512]  = {0};
+        char esc_name[512] = {0};
+        char esc_cats[512] = {0};
+        char esc_sum[1024] = {0};
+        char esc_src[1024] = {0};
+
+        const char *link = (games[i].source_url && games[i].source_url[0])
+            ? games[i].source_url
+            : games[i].fdroid_url;
+
+        admin___html_escape(esc_pkg,  sizeof(esc_pkg),  games[i].package_name);
+        admin___html_escape(esc_name, sizeof(esc_name), games[i].name);
+        admin___html_escape(esc_cats, sizeof(esc_cats), games[i].categories);
+        admin___html_escape(esc_sum,  sizeof(esc_sum),  games[i].summary);
+        admin___html_escape(esc_src,  sizeof(esc_src),  link);
+
+        char row_buf[4096];
+        int written = snprintf(
+            row_buf, sizeof(row_buf),
+            "<tr>"
+            "<td><strong>%s</strong><br><small class=\"hint\">%s</small></td>"
+            "<td>%s</td>"
+            "<td>%s</td>"
+            "<td><a href=\"%s\" target=\"_blank\" rel=\"noopener\">Repo / Link</a></td>"
+            "<td><a class=\"btn-link primary\" href=\"/admin?foss_pick=%lld\">Use in Form</a></td>"
+            "</tr>",
+            esc_name,
+            esc_pkg,
+            esc_cats,
+            esc_sum,
+            esc_src,
+            (long long)games[i].id);
+
+        if (written > 0 && (size_t)written < sizeof(row_buf)) {
+            fio_string_write(&out, FIO_STRING_REALLOC, row_buf, (size_t)written);
+        }
+    }
+
+    foss_finder_free_games(games, (size_t)count);
+    return out;
+}
+
 /* -------------------------------------------------------------------------- */
 /* Template Loader & Renderer                                                 */
 /* -------------------------------------------------------------------------- */
 
+#ifndef ADMIN_WEB_DIR
 #define ADMIN_WEB_DIR "./web"
+#endif
 
 typedef struct {
     const char *key;   /* e.g. "{{GAME_NAME}}" */
@@ -956,6 +1023,9 @@ typedef struct {
     const char *gt_success;
     const char *gt_game_id_str;
     const char *gt_tag_id_str;
+
+    const char *foss_query;
+    bool open_foss_tab;
 } admin_dashboard_view_t;
 
 static void admin___render_login(fio_http_s *h, int status, const char *error_msg) {
@@ -1000,6 +1070,8 @@ static void admin___render_dashboard(fio_http_s *h,
     char esc_gt_warn[512]  = {0};
     char esc_gt_ok[256]    = {0};
 
+    char esc_foss_q[256]   = {0};
+
     sqlite3_int64 selected_game_id    = 0;
     sqlite3_int64 selected_tag_id     = 0;
     sqlite3_int64 selected_gt_game_id = 0;
@@ -1021,6 +1093,8 @@ static void admin___render_dashboard(fio_http_s *h,
 
         admin___html_escape(esc_gt_warn,  sizeof(esc_gt_warn),  v->gt_warning);
         admin___html_escape(esc_gt_ok,    sizeof(esc_gt_ok),    v->gt_success);
+
+        admin___html_escape(esc_foss_q,   sizeof(esc_foss_q),   v->foss_query);
 
         if (v->id_str && v->id_str[0]) {
             admin___parse_positive_i64(v->id_str, strlen(v->id_str), &selected_game_id);
@@ -1135,6 +1209,10 @@ static void admin___render_dashboard(fio_http_s *h,
     char gt_rows_html[32768] = {0};
     admin___build_game_tag_list_html(db, gt_rows_html, sizeof(gt_rows_html));
 
+    /* FOSS scratch-pad tab controls */
+    fio_str_info_s foss_rows = admin___build_foss_rows_html(v ? v->foss_query : NULL);
+    const char *active_tab = (v && v->open_foss_tab) ? "foss" : "main";
+
     const admin_tpl_var_t vars[] = {
         TPL_VAR("{{GAME_RESET_LINK}}",   game_reset_link),
         TPL_VAR("{{GAME_BANNER}}",       game_banner_html),
@@ -1160,10 +1238,18 @@ static void admin___render_dashboard(fio_http_s *h,
 
         TPL_VAR("{{GAME_DIALOG_INNER}}", game_dialog_inner),
         TPL_VAR("{{TAG_DIALOG_INNER}}",  tag_dialog_inner),
+
+        TPL_VAR("{{FOSS_QUERY}}",        esc_foss_q),
+        TPL_VAR("{{FOSS_ROWS}}",         foss_rows.buf ? foss_rows.buf : ""),
+        TPL_VAR("{{ACTIVE_TAB}}",        active_tab),
     };
 
     admin___send_template_file(h, status, ADMIN_WEB_DIR "/admin_dashboard.html",
                                vars, sizeof(vars) / sizeof(vars[0]));
+
+    if (foss_rows.buf) {
+        FIO_MEM_FREE(foss_rows.buf, foss_rows.capa);
+    }
 }
 
 /* -------------------------------------------------------------------------- */
@@ -1191,9 +1277,12 @@ void admin_handle_admin(fio_http_s *h, database_t *db) {
 
     char gt_ok_msg[160]    = {0};
 
+    char foss_q_buf[256]   = {0};
+
     admin_dashboard_view_t view = {0};
-    sqlite3_int64 edit_id     = 0;
-    sqlite3_int64 edit_tag_id = 0;
+    sqlite3_int64 edit_id      = 0;
+    sqlite3_int64 edit_tag_id  = 0;
+    sqlite3_int64 foss_pick_id = 0;
 
     fio_str_info_s qs = fio_http_query(h);
     if (qs.buf && qs.len > 0) {
@@ -1242,6 +1331,14 @@ void admin_handle_admin(fio_http_s *h, database_t *db) {
             } else if (q.name.len == 10 && memcmp(q.name.buf, "gt_deleted", 10) == 0 && q.value.len > 0) {
                 snprintf(gt_ok_msg, sizeof(gt_ok_msg), "Game-Tag association deleted.");
                 view.gt_success = gt_ok_msg;
+            } else if (q.name.len == 6 && memcmp(q.name.buf, "foss_q", 6) == 0) {
+                fio_str_info_s dst = FIO_STR_INFO3(foss_q_buf, 0, sizeof(foss_q_buf) - 1);
+                fio_string_write_url_dec(&dst, NULL, q.value.buf, q.value.len);
+                foss_q_buf[dst.len] = '\0';
+                view.foss_query = foss_q_buf;
+                view.open_foss_tab = true;
+            } else if (q.name.len == 9 && memcmp(q.name.buf, "foss_pick", 9) == 0 && q.value.len > 0) {
+                admin___parse_positive_i64(q.value.buf, q.value.len, &foss_pick_id);
             }
         }
     }
@@ -1264,6 +1361,29 @@ void admin_handle_admin(fio_http_s *h, database_t *db) {
         }
     }
 
+    foss_game_t picked_foss = {0};
+    bool has_picked_foss = false;
+
+    if (foss_pick_id > 0 && edit_id == 0) {
+        if (foss_finder_get_by_id(FOSS_DB_DEFAULT_PATH, foss_pick_id, &picked_foss)) {
+            has_picked_foss    = true;
+            view.open_foss_tab = false;
+            view.name          = picked_foss.name;
+            view.description   = picked_foss.description;
+            view.download      = (picked_foss.source_url && picked_foss.source_url[0])
+                ? picked_foss.source_url
+                : picked_foss.fdroid_url;
+            snprintf(ok_msg, sizeof(ok_msg),
+                     "Loaded \"%s\" from FOSS scratch-pad. Review and click Create Game.",
+                     picked_foss.name ? picked_foss.name : "");
+            view.success = ok_msg;
+        } else {
+            snprintf(warn_msg, sizeof(warn_msg),
+                     "FOSS scratch-pad entry #%lld was not found.", (long long)foss_pick_id);
+            view.warning = warn_msg;
+        }
+    }
+
     if (edit_tag_id > 0) {
         if (admin___load_tag_fields(db, edit_tag_id, tag_name_buf, sizeof(tag_name_buf))) {
             snprintf(tag_id_buf, sizeof(tag_id_buf), "%lld", (long long)edit_tag_id);
@@ -1276,6 +1396,10 @@ void admin_handle_admin(fio_http_s *h, database_t *db) {
     }
 
     admin___render_dashboard(h, db, 200, &view);
+
+    if (has_picked_foss) {
+        foss_finder_free_game(&picked_foss);
+    }
 }
 
 void admin_handle_admin_game(fio_http_s *h, database_t *db) {
