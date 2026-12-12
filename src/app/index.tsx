@@ -1,5 +1,5 @@
-import { useRouter } from "expo-router";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useFocusEffect, useRouter } from "expo-router";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Animated,
   FlatList,
@@ -7,6 +7,7 @@ import {
   ListRenderItem,
   NativeScrollEvent,
   NativeSyntheticEvent,
+  Platform,
   Pressable,
   SafeAreaView,
   StyleSheet,
@@ -16,18 +17,34 @@ import {
   TouchableOpacity,
   View,
 } from "react-native";
+import { clearHistory, getHistoryIds } from "../utils/historyStore";
 
 // ============================================================================
-// 0. DATA TYPE DEFINITIONS & THEME PALETTES
+// 0. DATA TYPE DEFINITIONS & BACKEND CONFIG
 // ============================================================================
+const API_BASE_URL =
+  Platform.OS === "web"
+    ? "http://localhost:8010/proxy"
+    : Platform.OS === "android"
+      ? "http://10.0.2.2:3000"
+      : "http://127.0.0.1:3000";
+
 type DurationOption = "All games" | "10 mins" | "5 mins" | "3 mins";
 type MenuOption = DurationOption | "Home";
+type BackendCategory = "short" | "mid" | "long" | "daily";
+
+const DURATION_TO_CATEGORY: Record<
+  Exclude<DurationOption, "All games">,
+  BackendCategory
+> = {
+  "3 mins": "short",
+  "5 mins": "mid",
+  "10 mins": "long",
+};
 
 interface GameItem {
-  id: string;
+  id: number;
   name: string;
-  duration: Exclude<DurationOption, "All games">;
-  dbLink: string;
   imageUrl: string | null;
 }
 
@@ -45,9 +62,8 @@ const DURATION_OPTIONS: DurationOption[] = [
 const SETTINGS_DRAWER_WIDTH = 280;
 const CARD_WIDTH = 162;
 const CARD_GAP = 18;
-const SNAP_INTERVAL = CARD_WIDTH + CARD_GAP; // 180px per card step
+const SNAP_INTERVAL = CARD_WIDTH + CARD_GAP;
 
-// Theme colors controlled by the Dark Mode switch in the Settings drawer
 const LIGHT_THEME = {
   background: "#FFFFFF",
   textPrimary: "#111111",
@@ -89,77 +105,82 @@ const DARK_THEME = {
 };
 
 // ============================================================================
-// 1. MOCK DATABASE DATA
-// MODIFY HERE: Replace with your database fetch
+// 1. BACKEND FETCH HELPERS (/games/{tag}, /game/{id}/{name,icon})
 // ============================================================================
-const MOCK_GAMES_OF_THE_DAY: GameItem[] = [
-  {
-    id: "gotd-1",
-    name: "Cyber Drift",
-    duration: "5 mins",
-    dbLink: "https://api.yourdatabase.com/games/cyber-drift",
-    imageUrl: null,
-  },
-  {
-    id: "gotd-2",
-    name: "Pixel Quest",
-    duration: "10 mins",
-    dbLink: "https://api.yourdatabase.com/games/pixel-quest",
-    imageUrl: null,
-  },
-  {
-    id: "gotd-3",
-    name: "Shadow Arena",
-    duration: "3 mins",
-    dbLink: "https://api.yourdatabase.com/games/shadow-arena",
-    imageUrl: null,
-  },
-  {
-    id: "gotd-4",
-    name: "Neon Runner",
-    duration: "5 mins",
-    dbLink: "https://api.yourdatabase.com/games/neon-runner",
-    imageUrl: null,
-  },
-];
+const cardCache = new Map<number, GameItem>();
 
-const MOCK_HISTORY_GAMES: GameItem[] = [
-  {
-    id: "hist-1",
-    name: "Space Miner",
-    duration: "10 mins",
-    dbLink: "https://api.yourdatabase.com/games/space-miner",
-    imageUrl: null,
-  },
-  {
-    id: "hist-2",
-    name: "Castle Defense",
-    duration: "10 mins",
-    dbLink: "https://api.yourdatabase.com/games/castle-defense",
-    imageUrl: null,
-  },
-  {
-    id: "hist-3",
-    name: "Puzzle Box",
-    duration: "3 mins",
-    dbLink: "https://api.yourdatabase.com/games/puzzle-box",
-    imageUrl: null,
-  },
-  {
-    id: "hist-4",
-    name: "Speed Rally",
-    duration: "5 mins",
-    dbLink: "https://api.yourdatabase.com/games/speed-rally",
-    imageUrl: null,
-  },
-];
+function toImageUri(icon: string | null): string | null {
+  if (!icon) return null;
+  const cleaned = icon.replace(/\s+/g, "");
+  return cleaned.startsWith("data:image/") || cleaned.startsWith("http")
+    ? cleaned
+    : `data:image/png;base64,${cleaned}`;
+}
 
-// Combined catalog used when browsing in the filtered vertical scroll mode
-const ALL_GAMES: GameItem[] = [...MOCK_GAMES_OF_THE_DAY, ...MOCK_HISTORY_GAMES];
+async function safeGetJson<T>(url: string, fallback: T): Promise<T> {
+  try {
+    const res = await fetch(url);
+    if (!res.ok) return fallback;
+    return (await res.json()) as T;
+  } catch {
+    return fallback;
+  }
+}
+
+async function fetchGameCard(id: number): Promise<GameItem> {
+  const cached = cardCache.get(id);
+  if (cached) return cached;
+
+  const [nameRes, iconRes] = await Promise.all([
+    safeGetJson<{ name?: string }>(`${API_BASE_URL}/game/${id}/name`, {}),
+    safeGetJson<{ icon?: string | null }>(`${API_BASE_URL}/game/${id}/icon`, {}),
+  ]);
+
+  const item: GameItem = {
+    id,
+    name: nameRes.name || `Game #${id}`,
+    imageUrl: toImageUri(iconRes.icon ?? null),
+  };
+
+  cardCache.set(id, item);
+  return item;
+}
+
+function extractValidIds(data: { id?: unknown[] }): number[] {
+  return Array.isArray(data.id)
+    ? data.id.filter(
+      (v): v is number =>
+        typeof v === "number" && Number.isInteger(v) && v > 0,
+    )
+    : [];
+}
+
+async function fetchGamesByEndpoint(endpoint: string): Promise<GameItem[]> {
+  if (endpoint === "/games") {
+    const categories = ["short", "mid", "long"] as const;
+    const responses = await Promise.all(
+      categories.map((cat) =>
+        safeGetJson<{ id?: unknown[] }>(`${API_BASE_URL}/games/${cat}`, {
+          id: [],
+        }),
+      ),
+    );
+    const uniqueIds = Array.from(
+      new Set(responses.flatMap((res) => extractValidIds(res))),
+    ).sort((a, b) => a - b);
+
+    return Promise.all(uniqueIds.map((id) => fetchGameCard(id)));
+  }
+
+  const res = await fetch(`${API_BASE_URL}${endpoint}`);
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  const data: { id?: unknown[] } = await res.json();
+  const ids = extractValidIds(data);
+  return Promise.all(ids.map((id) => fetchGameCard(id)));
+}
 
 // ============================================================================
 // INFINITE ROUND-ROBIN CAROUSEL COMPONENT (Used for Games of the day)
-// Uses real-time onScroll wrapping so it loops endlessly on Web, iOS, & Android.
 // ============================================================================
 interface InfiniteCarouselProps {
   data: GameItem[];
@@ -184,7 +205,6 @@ const InfiniteCarousel = ({ data, renderCard }: InfiniteCarouselProps) => {
     );
   }, [data, shouldLoop]);
 
-  // Start centered on the middle copy whenever the dataset changes
   useEffect(() => {
     if (shouldLoop && listRef.current) {
       const timer = setTimeout(() => {
@@ -202,7 +222,6 @@ const InfiniteCarousel = ({ data, renderCard }: InfiniteCarouselProps) => {
 
     const offsetX = e.nativeEvent.contentOffset.x;
 
-    // Scrolled into the left buffer copy -> jump forward 1 full set
     if (offsetX < singleSetWidth * 0.5) {
       isJumpingRef.current = true;
       listRef.current?.scrollToOffset({
@@ -212,9 +231,7 @@ const InfiniteCarousel = ({ data, renderCard }: InfiniteCarouselProps) => {
       requestAnimationFrame(() => {
         isJumpingRef.current = false;
       });
-    }
-    // Scrolled into the right buffer copy -> jump backward 1 full set
-    else if (offsetX >= singleSetWidth * 1.5) {
+    } else if (offsetX >= singleSetWidth * 1.5) {
       isJumpingRef.current = true;
       listRef.current?.scrollToOffset({
         offset: offsetX - singleSetWidth,
@@ -245,7 +262,7 @@ const InfiniteCarousel = ({ data, renderCard }: InfiniteCarouselProps) => {
 };
 
 // ============================================================================
-// THEME-AWARE PURE-RN ICONS (Automatically adapt to Light / Dark theme)
+// THEME-AWARE PURE-RN ICONS
 // ============================================================================
 const GoogleSearchIcon = ({ color }: { color: string }) => (
   <View style={styles.searchIconContainer}>
@@ -312,10 +329,10 @@ export default function Index() {
     useState<DurationOption>("All games");
   const [isFilteredView, setIsFilteredView] = useState<boolean>(false);
 
-  // ============================================================================
-  // SETTINGS DRAWER STATE & THEME TOGGLE
-  // MODIFY HERE: Add states for your future settings options below
-  // ============================================================================
+  const [dailyGames, setDailyGames] = useState<GameItem[]>([]);
+  const [catalogGames, setCatalogGames] = useState<GameItem[]>([]);
+  const [historyGames, setHistoryGames] = useState<GameItem[]>([]);
+
   const [isSettingsOpen, setIsSettingsOpen] = useState<boolean>(false);
   const [isDarkMode, setIsDarkMode] = useState<boolean>(false);
   const [soundEnabled, setSoundEnabled] = useState<boolean>(true);
@@ -324,6 +341,64 @@ export default function Index() {
 
   const theme = isDarkMode ? DARK_THEME : LIGHT_THEME;
   const slideAnim = useRef(new Animated.Value(SETTINGS_DRAWER_WIDTH)).current;
+
+  // Load daily games (/games/daily) and initial catalog (short + mid + long)
+  useEffect(() => {
+    let active = true;
+    fetchGamesByEndpoint("/games/daily")
+      .then((items) => active && setDailyGames(items))
+      .catch((err) => console.error("Failed to fetch /games/daily:", err));
+
+    fetchGamesByEndpoint("/games")
+      .then((items) => active && setCatalogGames(items))
+      .catch((err) => console.error("Failed to fetch all games:", err));
+
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  // Query backend by category whenever filtered view duration changes
+  useEffect(() => {
+    if (!isFilteredView) return;
+    let active = true;
+
+    const endpoint =
+      selectedDuration === "All games"
+        ? "/games"
+        : `/games/${DURATION_TO_CATEGORY[selectedDuration]}`;
+
+    fetchGamesByEndpoint(endpoint)
+      .then((items) => active && setCatalogGames(items))
+      .catch((err) => console.error(`Failed to fetch ${endpoint}:`, err));
+
+    return () => {
+      active = false;
+    };
+  }, [isFilteredView, selectedDuration]);
+
+  // Sync History with games where "Play / Install" was pressed
+  useFocusEffect(
+    useCallback(() => {
+      let active = true;
+      const ids = getHistoryIds();
+
+      if (ids.length === 0) {
+        setHistoryGames([]);
+        return;
+      }
+
+      Promise.all(ids.map((id) => fetchGameCard(id)))
+        .then((items) => {
+          if (active) setHistoryGames(items);
+        })
+        .catch((err) => console.error("Failed to load history games:", err));
+
+      return () => {
+        active = false;
+      };
+    }, []),
+  );
 
   const openSettings = () => {
     setIsMenuOpen(false);
@@ -352,10 +427,18 @@ export default function Index() {
   // ============================================================================
   // 2. NAVIGATION & FILTER HANDLERS
   // ============================================================================
-  const handleCardPress = (game: GameItem) => {
+  const handleCardPress = (game: GameItem, sourceCategory?: BackendCategory) => {
+    const activeCategory =
+      sourceCategory ??
+      (isFilteredView && selectedDuration !== "All games"
+        ? DURATION_TO_CATEGORY[selectedDuration]
+        : undefined);
+
     router.push({
       pathname: "/explore",
-      params: { gameId: game.id },
+      params: activeCategory
+        ? { gameId: String(game.id), category: activeCategory }
+        : { gameId: String(game.id) },
     });
   };
 
@@ -372,26 +455,20 @@ export default function Index() {
     setIsMenuOpen(false);
   };
 
-  const filterGames = (list: GameItem[]): GameItem[] => {
-    return list.filter((item) => {
-      const matchesSearch =
-        !searchQuery.trim() ||
-        item.name.toLowerCase().includes(searchQuery.toLowerCase());
-
-      const matchesDuration =
-        !isFilteredView ||
-        selectedDuration === "All games" ||
-        item.duration === selectedDuration;
-
-      return matchesSearch && matchesDuration;
-    });
+  const filterBySearch = (list: GameItem[]): GameItem[] => {
+    if (!searchQuery.trim()) return list;
+    const q = searchQuery.toLowerCase();
+    return list.filter((item) => item.name.toLowerCase().includes(q));
   };
 
-  const renderCardContent = (item: GameItem) => (
+  const renderCardContent = (
+    item: GameItem,
+    sourceCategory?: BackendCategory,
+  ) => (
     <TouchableOpacity
       style={isFilteredView ? styles.gridCardContainer : styles.cardContainer}
       activeOpacity={0.75}
-      onPress={() => handleCardPress(item)}
+      onPress={() => handleCardPress(item, sourceCategory)}
     >
       <View
         style={[styles.gameBox, { backgroundColor: theme.cardPlaceholder }]}
@@ -416,9 +493,7 @@ export default function Index() {
     <SafeAreaView
       style={[styles.container, { backgroundColor: theme.background }]}
     >
-      {/* ====================================================================
-          TOP SEARCH BAR + SETTINGS GEAR BUTTON
-          ==================================================================== */}
+      {/* TOP SEARCH BAR + SETTINGS GEAR BUTTON */}
       <View style={styles.searchSection}>
         <GoogleSearchIcon color={theme.icon} />
         <View
@@ -446,7 +521,7 @@ export default function Index() {
         </TouchableOpacity>
       </View>
 
-      {/* SECTION 1: GAMES OF THE DAY (Infinite round-robin scroll, or Vertical Grid when filtered) */}
+      {/* SECTION 1: GAMES OF THE DAY (or Filtered Category Grid) */}
       <View
         style={[
           styles.sectionContainer,
@@ -460,9 +535,9 @@ export default function Index() {
         {isFilteredView ? (
           <FlatList
             key="vertical-grid"
-            data={filterGames(ALL_GAMES)}
+            data={filterBySearch(catalogGames)}
             renderItem={renderGridItem}
-            keyExtractor={(item) => item.id}
+            keyExtractor={(item) => String(item.id)}
             numColumns={2}
             showsVerticalScrollIndicator={false}
             columnWrapperStyle={styles.gridRow}
@@ -470,22 +545,22 @@ export default function Index() {
           />
         ) : (
           <InfiniteCarousel
-            data={filterGames(MOCK_GAMES_OF_THE_DAY)}
-            renderCard={renderCardContent}
+            data={filterBySearch(dailyGames)}
+            renderCard={(item) => renderCardContent(item, "daily")}
           />
         )}
       </View>
 
-      {/* SECTION 2: HISTORY (Standard horizontal scroll, no infinite loop) */}
+      {/* SECTION 2: HISTORY */}
       {!isFilteredView && (
         <View style={styles.sectionContainer}>
           <Text style={[styles.sectionTitle, { color: theme.textHeading }]}>
             History
           </Text>
           <FlatList
-            data={filterGames(MOCK_HISTORY_GAMES)}
+            data={filterBySearch(historyGames)}
             renderItem={renderGridItem}
-            keyExtractor={(item) => item.id}
+            keyExtractor={(item) => String(item.id)}
             horizontal={true}
             showsHorizontalScrollIndicator={false}
             contentContainerStyle={styles.carouselContent}
@@ -536,7 +611,7 @@ export default function Index() {
                       styles.dropdownItemText,
                       { color: theme.textPrimary },
                       (isSelected || isHomeOption) &&
-                        styles.dropdownItemTextBold,
+                      styles.dropdownItemTextBold,
                     ]}
                   >
                     {option}
@@ -574,10 +649,7 @@ export default function Index() {
         </TouchableOpacity>
       </View>
 
-      {/* ====================================================================
-          SLIDING SETTINGS MENU (Slides in from the right side)
-          MODIFY HERE: Add or customize your future settings rows inside
-          ==================================================================== */}
+      {/* SLIDING SETTINGS MENU */}
       {isSettingsOpen && (
         <>
           <Pressable style={styles.settingsBackdrop} onPress={closeSettings} />
@@ -590,7 +662,6 @@ export default function Index() {
               },
             ]}
           >
-            {/* Drawer Header */}
             <View
               style={[
                 styles.settingsHeader,
@@ -618,7 +689,6 @@ export default function Index() {
               </TouchableOpacity>
             </View>
 
-            {/* Settings Options */}
             <View style={styles.settingsList}>
               <View
                 style={[
@@ -722,10 +792,7 @@ export default function Index() {
                   { borderBottomColor: theme.drawerRowDivider },
                 ]}
                 activeOpacity={0.7}
-                onPress={() => {
-                  // TODO: Connect to account/database sync settings
-                  console.log("Account / Sync pressed");
-                }}
+                onPress={() => console.log("Account / Sync pressed")}
               >
                 <View style={styles.settingsLabelGroup}>
                   <Text
@@ -759,8 +826,8 @@ export default function Index() {
                 ]}
                 activeOpacity={0.7}
                 onPress={() => {
-                  // TODO: Hook up to clear history in your database
-                  console.log("Clear History pressed");
+                  clearHistory();
+                  setHistoryGames([]);
                 }}
               >
                 <View style={styles.settingsLabelGroup}>
@@ -789,7 +856,6 @@ export default function Index() {
               </TouchableOpacity>
             </View>
 
-            {/* Drawer Footer */}
             <View style={styles.settingsFooter}>
               <Text
                 style={[styles.settingsVersionText, { color: theme.textMuted }]}
@@ -809,7 +875,6 @@ const styles = StyleSheet.create({
     flex: 1,
     paddingTop: 26,
   },
-  // Google Material-Style Magnifying Glass Icon
   searchIconContainer: {
     width: 26,
     height: 26,
@@ -835,7 +900,6 @@ const styles = StyleSheet.create({
     right: 4,
     transform: [{ rotate: "-45deg" }],
   },
-  // Pure-RN Gear Icon
   gearContainer: {
     width: 28,
     height: 28,
@@ -861,7 +925,6 @@ const styles = StyleSheet.create({
     height: 9,
     borderRadius: 4.5,
   },
-  // Search Bar + Settings Button Row
   searchSection: {
     flexDirection: "row",
     alignItems: "center",
@@ -884,7 +947,6 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
   },
-  // Game Sections
   sectionContainer: {
     marginBottom: 44,
   },
@@ -935,7 +997,6 @@ const styles = StyleSheet.create({
     fontSize: 15,
     textAlign: "center",
   },
-  // Play Menu & Bottom Button
   menuBackdrop: {
     position: "absolute",
     top: 0,
@@ -1020,7 +1081,6 @@ const styles = StyleSheet.create({
     width: 10,
     height: 10,
   },
-  // Sliding Settings Drawer Styles
   settingsBackdrop: {
     position: "absolute",
     top: 0,

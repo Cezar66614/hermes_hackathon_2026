@@ -1,5 +1,5 @@
 import { useLocalSearchParams, useRouter } from "expo-router";
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   Animated,
   Image,
@@ -12,142 +12,90 @@ import {
   TouchableOpacity,
   View,
 } from "react-native";
+import { addToHistory } from "../utils/historyStore";
 
-// ============================================================================
-// 0. DATABASE SCHEMA TYPES
-// Matches your backend endpoints:
-//   - Lists: /games/short | /games/mid | /games/long | /games/daily
-//   - Item:  /game/{id} -> { name, icon (base64), description, time, download }
-// ============================================================================
+const API_BASE_URL =
+  Platform.OS === "web"
+    ? "http://localhost:8010/proxy"
+    : Platform.OS === "android"
+      ? "http://10.0.2.2:3000"
+      : "http://127.0.0.1:3000";
+
+const SCREEN_WIDTH = 411;
+const FALLBACK_COLORS = ["#2B1218", "#1C1826", "#181C1E", "#131F24", "#151922"];
+
 export type GameCategory = "short" | "mid" | "long" | "daily";
 
+const VALID_CATEGORIES: ReadonlySet<string> = new Set([
+  "short",
+  "mid",
+  "long",
+  "daily",
+]);
+
 export interface GameRecord {
-  id: string;
-  name: string;        // /game/{id}/name -> string
-  icon: string | null; // /game/{id}/icon -> base64 encoded img (raw base64 or data URI)
-  description: string; // /game/{id}/description -> string
-  time: number;        // /game/{id}/time -> number (minutes)
-  download: string;    // /game/{id}/download -> string (link)
-  fallbackAccentColor: string; // Used when icon is null or CORS blocks pixel reading
+  id: number;
+  name: string;
+  icon: string | null;
+  description: string;
+  time: number; // minutes
+  download: string;
+  fallbackAccentColor: string;
 }
 
-export interface GamesByCategory {
-  short: string[]; // /games/short -> array of game IDs
-  mid: string[];   // /games/mid   -> array of game IDs
-  long: string[];  // /games/long  -> array of game IDs
-  daily: string[]; // /games/daily -> array of game IDs
+const gameCache = new Map<number, GameRecord>();
+
+async function safeGetJson<T>(url: string, fallback: T): Promise<T> {
+  try {
+    const res = await fetch(url);
+    if (!res.ok) return fallback;
+    return (await res.json()) as T;
+  } catch {
+    return fallback;
+  }
 }
 
-// ============================================================================
-// 1. MOCK DATABASE DATA (Structured like your future backend)
-// MODIFY HERE: Replace these mock tables with fetch() calls to:
-//   - GET /games/{category}
-//   - GET /game/{id}
-// ============================================================================
-const MOCK_GAME_CATEGORIES: GamesByCategory = {
-  short: ["shadow-arena", "puzzle-box"],
-  mid: ["krillion", "neon-runner", "speed-rally"],
-  long: ["pixel-quest", "space-miner", "castle-defense"],
-  daily: ["krillion", "pixel-quest", "shadow-arena", "neon-runner"],
-};
+async function fetchGame(id: number): Promise<GameRecord> {
+  const cached = gameCache.get(id);
+  if (cached) return cached;
 
-// Tiny valid 1x1 crimson PNG base64 sample for Krillion (replace with real base64 string from DB)
-const SAMPLE_KRILLION_BASE64 =
-  "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+  const [nameRes, iconRes, descRes, timeRes, dlRes] = await Promise.all([
+    safeGetJson<{ name?: string }>(`${API_BASE_URL}/game/${id}/name`, {}),
+    safeGetJson<{ icon?: string | null }>(`${API_BASE_URL}/game/${id}/icon`, {}),
+    safeGetJson<{ description?: string | null }>(
+      `${API_BASE_URL}/game/${id}/description`,
+      {},
+    ),
+    safeGetJson<{ time?: number | null }>(`${API_BASE_URL}/game/${id}/time`, {}),
+    safeGetJson<{ download?: string }>(
+      `${API_BASE_URL}/game/${id}/download`,
+      {},
+    ),
+  ]);
 
-const MOCK_GAMES_BY_ID: Record<string, GameRecord> = {
-  krillion: {
-    id: "krillion",
-    name: "Krillion",
-    icon: null, // Set to a base64 string (with or without "data:image/...;base64,") when DB is connected
-    description:
-      "Play as the Krillion shrimp! Navigate vibrant ocean currents, dodge deep-sea predators, and collect bioluminescent plankton in this fast-paced underwater adventure.",
-    time: 5,
-    download: "https://krillion.io",
-    fallbackAccentColor: "#2B1218",
-  },
-  "pixel-quest": {
-    id: "pixel-quest",
-    name: "Pixel Quest",
-    icon: null,
-    description:
-      "Explore retro dungeons, collect ancient relics, and defeat pixel bosses in bite-sized runs.",
-    time: 10,
-    download: "https://krillion.io",
-    fallbackAccentColor: "#1C1826",
-  },
-  "shadow-arena": {
-    id: "shadow-arena",
-    name: "Shadow Arena",
-    icon: null,
-    description:
-      "Fast-paced tactical duels in the dark. Outsmart your opponent in under three minutes.",
-    time: 3,
-    download: "https://krillion.io",
-    fallbackAccentColor: "#181C1E",
-  },
-  "neon-runner": {
-    id: "neon-runner",
-    name: "Neon Runner",
-    icon: null,
-    description:
-      "Endless rooftop parkour across a glowing cyberpunk skyline with one-tap controls.",
-    time: 5,
-    download: "https://krillion.io",
-    fallbackAccentColor: "#131F24",
-  },
-  "space-miner": {
-    id: "space-miner",
-    name: "Space Miner",
-    icon: null,
-    description:
-      "Drill deep into asteroids, upgrade your laser rig, and haul rare minerals back to base.",
-    time: 10,
-    download: "https://krillion.io",
-    fallbackAccentColor: "#151922",
-  },
-  "castle-defense": {
-    id: "castle-defense",
-    name: "Castle Defense",
-    icon: null,
-    description:
-      "Build archers and catapults to hold the gates against waves of incoming raiders.",
-    time: 10,
-    download: "https://krillion.io",
-    fallbackAccentColor: "#1F1A17",
-  },
-  "puzzle-box": {
-    id: "puzzle-box",
-    name: "Puzzle Box",
-    icon: null,
-    description:
-      "Rotate gears, unlock hidden latches, and solve mechanical brainteasers.",
-    time: 3,
-    download: "https://krillion.io",
-    fallbackAccentColor: "#171E1B",
-  },
-  "speed-rally": {
-    id: "speed-rally",
-    name: "Speed Rally",
-    icon: null,
-    description:
-      "Off-road dirt tracks with tight hairpins and dynamic weather challenges.",
-    time: 5,
-    download: "https://krillion.io",
-    fallbackAccentColor: "#211916",
-  },
-};
+  const cleanIcon = iconRes.icon ? iconRes.icon.replace(/\s+/g, "") : null;
 
-// ============================================================================
-// BASE64 IMAGE NORMALIZER & DOMINANT COLOR EXTRACTOR
-// ============================================================================
+  const record: GameRecord = {
+    id,
+    name: nameRes.name || `Game #${id}`,
+    icon: cleanIcon,
+    description: descRes.description || "",
+    time: Math.max(1, Math.round((timeRes.time ?? 300) / 60)),
+    download: dlRes.download || "",
+    fallbackAccentColor: FALLBACK_COLORS[id % FALLBACK_COLORS.length],
+  };
+
+  gameCache.set(id, record);
+  return record;
+}
+
 function normalizeBase64Uri(icon: string | null): string | null {
   if (!icon) return null;
-  if (icon.startsWith("data:image/") || icon.startsWith("http")) {
-    return icon;
+  const cleaned = icon.replace(/\s+/g, "");
+  if (cleaned.startsWith("data:image/") || cleaned.startsWith("http")) {
+    return cleaned;
   }
-  // Automatically prefixes raw base64 strings from your database
-  return `data:image/png;base64,${icon}`;
+  return `data:image/png;base64,${cleaned}`;
 }
 
 function extractDominantColorWeb(
@@ -156,8 +104,7 @@ function extractDominantColorWeb(
 ): Promise<string> {
   return new Promise((resolve) => {
     if (Platform.OS !== "web" || typeof document === "undefined") {
-      resolve(fallbackColor);
-      return;
+      return resolve(fallbackColor);
     }
 
     const img = new window.Image();
@@ -166,57 +113,39 @@ function extractDominantColorWeb(
       try {
         const canvas = document.createElement("canvas");
         const ctx = canvas.getContext("2d");
-        if (!ctx) {
-          resolve(fallbackColor);
-          return;
-        }
+        if (!ctx) return resolve(fallbackColor);
 
         canvas.width = 24;
         canvas.height = 24;
         ctx.drawImage(img, 0, 0, 24, 24);
         const { data } = ctx.getImageData(0, 0, 24, 24);
 
-        const colorBuckets: Record<
+        const buckets: Record<
           string,
           { count: number; r: number; g: number; b: number }
         > = {};
-        let topBucket = { count: 0, r: 43, g: 18, b: 24 };
+        let top = { count: 0, r: 43, g: 18, b: 24 };
 
         for (let i = 0; i < data.length; i += 4) {
-          const r = data[i];
-          const g = data[i + 1];
-          const b = data[i + 2];
-          const a = data[i + 3];
-
+          const [r, g, b, a] = [data[i], data[i + 1], data[i + 2], data[i + 3]];
           if (a < 128) continue;
           if (r > 235 && g > 235 && b > 235) continue;
           if (r < 15 && g < 15 && b < 15) continue;
 
           const key = `${Math.round(r / 32) * 32}-${Math.round(g / 32) * 32}-${Math.round(b / 32) * 32
             }`;
-          if (!colorBuckets[key]) {
-            colorBuckets[key] = { count: 0, r: 0, g: 0, b: 0 };
-          }
-          colorBuckets[key].count += 1;
-          colorBuckets[key].r += r;
-          colorBuckets[key].g += g;
-          colorBuckets[key].b += b;
+          buckets[key] ??= { count: 0, r: 0, g: 0, b: 0 };
+          buckets[key].count++;
+          buckets[key].r += r;
+          buckets[key].g += g;
+          buckets[key].b += b;
 
-          if (colorBuckets[key].count > topBucket.count) {
-            topBucket = colorBuckets[key];
-          }
+          if (buckets[key].count > top.count) top = buckets[key];
         }
 
-        if (topBucket.count === 0) {
-          resolve(fallbackColor);
-          return;
-        }
-
-        const avgR = Math.round((topBucket.r / topBucket.count) * 0.65);
-        const avgG = Math.round((topBucket.g / topBucket.count) * 0.65);
-        const avgB = Math.round((topBucket.b / topBucket.count) * 0.65);
-
-        resolve(`rgb(${avgR}, ${avgG}, ${avgB})`);
+        if (!top.count) return resolve(fallbackColor);
+        const avg = (sum: number) => Math.round((sum / top.count) * 0.65);
+        resolve(`rgb(${avg(top.r)}, ${avg(top.g)}, ${avg(top.b)})`);
       } catch {
         resolve(fallbackColor);
       }
@@ -226,26 +155,20 @@ function extractDominantColorWeb(
   });
 }
 
-function getSubtleCircleColors(baseColor: string): {
-  fill: string;
-  border: string;
-} {
-  let r = 43;
-  let g = 18;
-  let b = 24;
+function getSubtleCircleColors(baseColor: string) {
+  let [r, g, b] = [43, 18, 24];
+  const hex = baseColor.match(/^#([0-9a-f]{6})$/i);
+  const rgb = baseColor.match(/rgb\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*\)/i);
 
-  const hexMatch = baseColor.match(/^#([0-9a-f]{6})$/i);
-  const rgbMatch = baseColor.match(/rgb\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*\)/i);
-
-  if (hexMatch) {
-    const intVal = parseInt(hexMatch[1], 16);
-    r = (intVal >> 16) & 255;
-    g = (intVal >> 8) & 255;
-    b = intVal & 255;
-  } else if (rgbMatch) {
-    r = parseInt(rgbMatch[1], 10);
-    g = parseInt(rgbMatch[2], 10);
-    b = parseInt(rgbMatch[3], 10);
+  if (hex) {
+    const val = parseInt(hex[1], 16);
+    [r, g, b] = [(val >> 16) & 255, (val >> 8) & 255, val & 255];
+  } else if (rgb) {
+    [r, g, b] = [
+      parseInt(rgb[1], 10),
+      parseInt(rgb[2], 10),
+      parseInt(rgb[3], 10),
+    ];
   }
 
   return {
@@ -254,20 +177,6 @@ function getSubtleCircleColors(baseColor: string): {
   };
 }
 
-// ============================================================================
-// CUSTOM KRILLION SHRIMP ARTWORK FALLBACK
-// ============================================================================
-const KrillionShrimpPlaceholder = () => (
-  <View style={styles.krillionArtStage}>
-    <View style={styles.krillionGlowRing} />
-    <Text style={styles.krillionEmoji}>🦐</Text>
-    <Text style={styles.krillionBadgeText}>KRILLION</Text>
-  </View>
-);
-
-// ============================================================================
-// HIGH-RESOLUTION SIDE + INVERTED BOTTOM-UP CURVED FADE OVERLAY
-// ============================================================================
 const HORIZONTAL_STEPS = 64;
 const BOTTOM_CURVE_STEPS = 48;
 
@@ -300,39 +209,31 @@ const HighResCurvedFadeOverlay = ({ color }: { color: string }) => {
   return (
     <>
       <View style={styles.nativeFadeRow}>
-        {Array.from({ length: HORIZONTAL_STEPS }).map((_, index) => {
-          const progress = index / (HORIZONTAL_STEPS - 1);
-          const opacity = Math.pow(1 - progress, 2.3);
-
-          return (
-            <View
-              key={`h-${index}`}
-              style={{
-                flex: 1,
-                height: "100%",
-                backgroundColor: color,
-                opacity,
-              }}
-            />
-          );
-        })}
+        {Array.from({ length: HORIZONTAL_STEPS }).map((_, i) => (
+          <View
+            key={`h-${i}`}
+            style={{
+              flex: 1,
+              height: "100%",
+              backgroundColor: color,
+              opacity: Math.pow(1 - i / (HORIZONTAL_STEPS - 1), 2.3),
+            }}
+          />
+        ))}
       </View>
 
       <View style={styles.nativeBottomCurveWrapper}>
-        {Array.from({ length: BOTTOM_CURVE_STEPS }).map((_, index) => {
-          const progress = index / (BOTTOM_CURVE_STEPS - 1);
-          const opacity = Math.pow(progress, 1.45);
-          const dynamicWidth = `${Math.round(35 + progress * 65)}%`;
-
+        {Array.from({ length: BOTTOM_CURVE_STEPS }).map((_, i) => {
+          const progress = i / (BOTTOM_CURVE_STEPS - 1);
           return (
             <View
-              key={`b-${index}`}
+              key={`b-${i}`}
               style={{
                 flex: 1,
-                width: dynamicWidth as any,
+                width: `${Math.round(35 + progress * 65)}%` as any,
                 alignSelf: "flex-start",
                 backgroundColor: color,
-                opacity,
+                opacity: Math.pow(progress, 1.45),
                 borderTopRightRadius: 140,
               }}
             />
@@ -343,91 +244,112 @@ const HighResCurvedFadeOverlay = ({ color }: { color: string }) => {
   );
 };
 
-// Matches the 411dp Nothing Phone (3a) frame width in _layout.tsx
-const SCREEN_WIDTH = 411;
-
-// Legacy ID bridge so existing index.tsx params ("gotd-1", "hist-2", etc.) still resolve
-const LEGACY_ID_MAP: Record<string, string> = {
-  "gotd-1": "krillion",
-  "gotd-2": "pixel-quest",
-  "gotd-3": "shadow-arena",
-  "gotd-4": "neon-runner",
-  "hist-1": "space-miner",
-  "hist-2": "castle-defense",
-  "hist-3": "puzzle-box",
-  "hist-4": "speed-rally",
-};
-
 export default function Explore() {
   const router = useRouter();
   const { gameId, category } = useLocalSearchParams<{
     gameId?: string;
-    category?: GameCategory;
+    category?: string;
   }>();
 
-  const [gamesList, setGamesList] = useState<GameRecord[]>(
-    Object.values(MOCK_GAMES_BY_ID),
-  );
-  const [currentIndex, setCurrentIndex] = useState<number>(0);
-  const [imageLoadFailed, setImageLoadFailed] = useState<boolean>(false);
-  const [dominantColor, setDominantColor] = useState<string>(
-    MOCK_GAMES_BY_ID.krillion.fallbackAccentColor,
-  );
+  const [gameIds, setGameIds] = useState<number[]>([]);
+  const [currentIndex, setCurrentIndex] = useState(0);
+  const [currentGame, setCurrentGame] = useState<GameRecord | null>(null);
+  const [imageLoadFailed, setImageLoadFailed] = useState(false);
+  const [dominantColor, setDominantColor] = useState(FALLBACK_COLORS[0]);
 
-  // Animated values driving the horizontal slide + fade transition
   const slideX = useRef(new Animated.Value(0)).current;
   const contentOpacity = useRef(new Animated.Value(1)).current;
-  const isAnimatingRef = useRef<boolean>(false);
-  const gamesLengthRef = useRef<number>(gamesList.length);
-  gamesLengthRef.current = gamesList.length;
+  const isAnimatingRef = useRef(false);
+  const totalRef = useRef(0);
+  totalRef.current = gameIds.length;
 
-  // ============================================================================
-  // 2. DATA LOADER (/games/{category} -> /game/{id})
-  // MODIFY HERE: Swap the mock lookup with real fetch() requests to your API
-  // ============================================================================
+  const wrapIndex = (i: number, total: number) =>
+    total > 0 ? ((i % total) + total) % total : 0;
+
+  // 1. Query GET /games/{category} (or aggregate short + mid + long for all games)
   useEffect(() => {
-    let isMounted = true;
+    let active = true;
 
-    async function loadGamesFromDatabase() {
-      // 1. Resolve list of game IDs from /games/{category} (or all unique IDs)
-      const targetIds: string[] =
-        category && MOCK_GAME_CATEGORIES[category]
-          ? MOCK_GAME_CATEGORIES[category]
-          : Object.keys(MOCK_GAMES_BY_ID);
+    const extractIds = (data: { id?: unknown[] }): number[] =>
+      Array.isArray(data.id)
+        ? data.id.filter(
+          (v): v is number =>
+            typeof v === "number" && Number.isInteger(v) && v > 0,
+        )
+        : [];
 
-      // 2. Resolve each /game/{id} record
-      // TODO: Replace with:
-      // const records = await Promise.all(
-      //   targetIds.map((id) => fetch(`${BASE_URL}/game/${id}`).then((r) => r.json()))
-      // );
-      const records: GameRecord[] = targetIds
-        .map((id) => MOCK_GAMES_BY_ID[id])
-        .filter((item): item is GameRecord => Boolean(item));
-
-      if (!isMounted || records.length === 0) return;
-
-      setGamesList(records);
-
-      if (gameId) {
-        const normalizedId = LEGACY_ID_MAP[gameId] || gameId;
-        const idx = records.findIndex((g) => g.id === normalizedId);
-        setCurrentIndex(idx >= 0 ? idx : 0);
-      } else {
-        setCurrentIndex(0);
+    const loadIds = async (): Promise<number[]> => {
+      if (category && VALID_CATEGORIES.has(category)) {
+        const res = await fetch(`${API_BASE_URL}/games/${category}`);
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const data: { id?: unknown[] } = await res.json();
+        return extractIds(data);
       }
-    }
 
-    loadGamesFromDatabase();
+      const categories = ["short", "mid", "long"] as const;
+      const responses = await Promise.all(
+        categories.map((cat) =>
+          safeGetJson<{ id?: unknown[] }>(`${API_BASE_URL}/games/${cat}`, {
+            id: [],
+          }),
+        ),
+      );
+      return Array.from(
+        new Set(responses.flatMap((res) => extractIds(res))),
+      ).sort((a, b) => a - b);
+    };
+
+    loadIds()
+      .then((ids) => {
+        if (!active) return;
+        setGameIds(ids);
+
+        // Start from tapped gameId if present in this category, otherwise index 0 (beginning of JSON array)
+        const parsedParamId = gameId ? Number(gameId) : NaN;
+        const startIdx = Number.isInteger(parsedParamId)
+          ? ids.indexOf(parsedParamId)
+          : -1;
+        setCurrentIndex(startIdx >= 0 ? startIdx : 0);
+      })
+      .catch((err) => {
+        console.error("Failed to fetch game IDs:", err);
+        if (active) setGameIds([]);
+      });
+
     return () => {
-      isMounted = false;
+      active = false;
     };
   }, [category, gameId]);
 
-  const currentGame = gamesList[currentIndex] || MOCK_GAMES_BY_ID.krillion;
-  const resolvedIconUri = normalizeBase64Uri(currentGame.icon);
-  const circleColors = getSubtleCircleColors(dominantColor);
+  // 2. Query /game/{id}/{name,icon,description,time,download} for current game & prefetch neighbors
+  useEffect(() => {
+    const total = gameIds.length;
+    if (!total) return;
+
+    let active = true;
+    const activeId = gameIds[wrapIndex(currentIndex, total)];
+
+    fetchGame(activeId)
+      .then((rec) => {
+        if (active) setCurrentGame(rec);
+      })
+      .catch((err) => console.error(`Failed to fetch game ${activeId}:`, err));
+
+    if (total > 1) {
+      fetchGame(gameIds[wrapIndex(currentIndex + 1, total)]).catch(() => { });
+      fetchGame(gameIds[wrapIndex(currentIndex - 1, total)]).catch(() => { });
+    }
+
+    return () => {
+      active = false;
+    };
+  }, [gameIds, currentIndex]);
+
+  // 3. Extract dominant color from current game's icon
+  const resolvedIconUri = normalizeBase64Uri(currentGame?.icon ?? null);
 
   useEffect(() => {
+    if (!currentGame) return;
     setImageLoadFailed(false);
     setDominantColor(currentGame.fallbackAccentColor);
 
@@ -435,120 +357,89 @@ export default function Explore() {
       extractDominantColorWeb(
         resolvedIconUri,
         currentGame.fallbackAccentColor,
-      ).then((extracted) => {
-        setDominantColor(extracted);
-      });
+      ).then(setDominantColor);
     }
   }, [currentGame, resolvedIconUri]);
 
-  // ============================================================================
-  // 3. ANIMATED SWIPE TRANSITION (Shared by touch gestures & arrow buttons)
-  // ============================================================================
-  const triggerSlideTransition = (direction: "next" | "prev") => {
-    const total = gamesLengthRef.current;
-    if (isAnimatingRef.current || total <= 1) return;
-    isAnimatingRef.current = true;
+  // 4. Circular slide transition (delta: +1 next, -1 prev)
+  const triggerSlideTransition = useCallback(
+    (delta: 1 | -1) => {
+      const total = totalRef.current;
+      if (isAnimatingRef.current || total === 0) return;
+      isAnimatingRef.current = true;
 
-    const exitTargetX =
-      direction === "next" ? -SCREEN_WIDTH * 0.65 : SCREEN_WIDTH * 0.65;
-    const enterStartX =
-      direction === "next" ? SCREEN_WIDTH * 0.65 : -SCREEN_WIDTH * 0.65;
+      const exitTargetX =
+        delta === 1 ? -SCREEN_WIDTH * 0.65 : SCREEN_WIDTH * 0.65;
 
-    Animated.parallel([
-      Animated.timing(slideX, {
-        toValue: exitTargetX,
-        duration: 180,
-        useNativeDriver: true,
-      }),
-      Animated.timing(contentOpacity, {
-        toValue: 0,
-        duration: 160,
-        useNativeDriver: true,
-      }),
-    ]).start(() => {
-      setCurrentIndex((prev) =>
-        direction === "next"
-          ? (prev + 1) % total
-          : prev === 0
-            ? total - 1
-            : prev - 1,
-      );
-
-      slideX.setValue(enterStartX);
       Animated.parallel([
-        Animated.spring(slideX, {
-          toValue: 0,
-          tension: 68,
-          friction: 11,
+        Animated.timing(slideX, {
+          toValue: exitTargetX,
+          duration: 180,
           useNativeDriver: true,
         }),
         Animated.timing(contentOpacity, {
-          toValue: 1,
-          duration: 210,
+          toValue: 0,
+          duration: 160,
           useNativeDriver: true,
         }),
       ]).start(() => {
-        isAnimatingRef.current = false;
-      });
-    });
-  };
+        setCurrentIndex((prev) => wrapIndex(prev + delta, total));
+        slideX.setValue(-exitTargetX);
 
-  // ============================================================================
-  // 4. TOUCH / MOUSE PAN RESPONDER
-  // ============================================================================
-  const panResponder = useRef(
-    PanResponder.create({
-      onMoveShouldSetPanResponder: (_, gestureState) => {
-        return (
-          !isAnimatingRef.current &&
-          Math.abs(gestureState.dx) > 12 &&
-          Math.abs(gestureState.dx) > Math.abs(gestureState.dy) * 1.2
-        );
-      },
-      onPanResponderMove: (_, gestureState) => {
-        slideX.setValue(gestureState.dx);
-        const dragProgress = Math.min(
-          Math.abs(gestureState.dx) / (SCREEN_WIDTH * 0.8),
-          0.6,
-        );
-        contentOpacity.setValue(1 - dragProgress);
-      },
-      onPanResponderRelease: (_, gestureState) => {
-        const swipeThreshold = 65;
-        const velocityThreshold = 0.45;
-
-        if (
-          gestureState.dx < -swipeThreshold ||
-          gestureState.vx < -velocityThreshold
-        ) {
-          triggerSlideTransition("next");
-        } else if (
-          gestureState.dx > swipeThreshold ||
-          gestureState.vx > velocityThreshold
-        ) {
-          triggerSlideTransition("prev");
-        } else {
-          Animated.parallel([
-            Animated.spring(slideX, {
-              toValue: 0,
-              tension: 75,
-              friction: 10,
-              useNativeDriver: true,
-            }),
-            Animated.timing(contentOpacity, {
-              toValue: 1,
-              duration: 150,
-              useNativeDriver: true,
-            }),
-          ]).start();
-        }
-      },
-      onPanResponderTerminate: () => {
         Animated.parallel([
           Animated.spring(slideX, {
             toValue: 0,
+            tension: 68,
+            friction: 11,
             useNativeDriver: true,
           }),
+          Animated.timing(contentOpacity, {
+            toValue: 1,
+            duration: 210,
+            useNativeDriver: true,
+          }),
+        ]).start(() => {
+          isAnimatingRef.current = false;
+        });
+      });
+    },
+    [contentOpacity, slideX],
+  );
+
+  // 5. Touch / mouse swipe gestures
+  const panResponder = useRef(
+    PanResponder.create({
+      onMoveShouldSetPanResponder: (_, g) =>
+        !isAnimatingRef.current &&
+        Math.abs(g.dx) > 12 &&
+        Math.abs(g.dx) > Math.abs(g.dy) * 1.2,
+      onPanResponderMove: (_, g) => {
+        slideX.setValue(g.dx);
+        contentOpacity.setValue(
+          1 - Math.min(Math.abs(g.dx) / (SCREEN_WIDTH * 0.8), 0.6),
+        );
+      },
+      onPanResponderRelease: (_, g) => {
+        if (g.dx < -65 || g.vx < -0.45) return triggerSlideTransition(1);
+        if (g.dx > 65 || g.vx > 0.45) return triggerSlideTransition(-1);
+
+        Animated.parallel([
+          Animated.spring(slideX, {
+            toValue: 0,
+            tension: 75,
+            friction: 10,
+            useNativeDriver: true,
+          }),
+          Animated.timing(contentOpacity, {
+            toValue: 1,
+            duration: 150,
+            useNativeDriver: true,
+          }),
+        ]).start();
+      },
+      onPanResponderTerminate: () => {
+        Animated.parallel([
+          Animated.spring(slideX, { toValue: 0, useNativeDriver: true }),
           Animated.timing(contentOpacity, {
             toValue: 1,
             duration: 150,
@@ -559,47 +450,31 @@ export default function Explore() {
     }),
   ).current;
 
-  // ============================================================================
-  // 5. NAVIGATION & ACTION HANDLERS
-  // ============================================================================
-  const handleBack = () => {
-    if (router.canGoBack()) {
-      router.back();
-    } else {
-      router.replace("/");
-    }
-  };
-
-  const handlePrevGame = () => {
-    triggerSlideTransition("prev");
-  };
-
-  const handleNextGame = () => {
-    triggerSlideTransition("next");
-  };
-
   const handlePlayOrInstall = async () => {
-    const targetUrl = currentGame.download || "https://krillion.io";
+    if (!currentGame) return;
+    addToHistory(currentGame.id);
+
+    const targetUrl = currentGame.download;
+    if (!targetUrl) return;
 
     if (Platform.OS === "web" && typeof window !== "undefined") {
       window.open(targetUrl, "_blank", "noopener,noreferrer");
       return;
     }
 
-    const supported = await Linking.canOpenURL(targetUrl);
-    if (supported) {
+    if (await Linking.canOpenURL(targetUrl)) {
       await Linking.openURL(targetUrl);
     }
   };
+
+  const circleColors = getSubtleCircleColors(dominantColor);
 
   return (
     <SafeAreaView
       style={[styles.container, { backgroundColor: dominantColor }]}
       {...panResponder.panHandlers}
     >
-      {/* ====================================================================
-          RIGHT-SIDE FULL-HEIGHT BASE64 GAME ICON + INVERTED CURVED FADE
-          ==================================================================== */}
+      {/* RIGHT-SIDE FULL-HEIGHT BASE64 GAME ICON + INVERTED CURVED FADE */}
       <Animated.View
         style={[
           styles.rightArtWrapper,
@@ -616,8 +491,6 @@ export default function Explore() {
             style={styles.gameIconImage}
             onError={() => setImageLoadFailed(true)}
           />
-        ) : currentGame.id === "krillion" ? (
-          <KrillionShrimpPlaceholder />
         ) : (
           <View style={styles.placeholderIconBox}>
             <Text style={styles.placeholderIconText}>game icon</Text>
@@ -627,57 +500,55 @@ export default function Explore() {
         <HighResCurvedFadeOverlay color={dominantColor} />
       </Animated.View>
 
-      {/* ====================================================================
-          TOP BAR: <- back
-          ==================================================================== */}
+      {/* TOP BAR: <- back */}
       <View style={styles.topBar}>
         <TouchableOpacity
           style={styles.backButton}
           activeOpacity={0.7}
-          onPress={handleBack}
+          onPress={() =>
+            router.canGoBack() ? router.back() : router.replace("/")
+          }
         >
           <Text style={styles.backArrow}>←</Text>
           <Text style={styles.backText}>back</Text>
         </TouchableOpacity>
       </View>
 
-      {/* ====================================================================
-          UPPER-LEFT CONTENT: /game/{id}/name, /time & /description
-          ==================================================================== */}
-      <Animated.View
-        style={[
-          styles.infoBlock,
-          {
-            opacity: contentOpacity,
-            transform: [{ translateX: slideX }],
-          },
-        ]}
-      >
-        <Text style={styles.gameTitle}>{currentGame.name}</Text>
-
-        <View
+      {/* UPPER-LEFT CONTENT */}
+      {currentGame && (
+        <Animated.View
           style={[
-            styles.timeBadge,
+            styles.infoBlock,
             {
-              backgroundColor: circleColors.fill,
-              borderColor: circleColors.border,
+              opacity: contentOpacity,
+              transform: [{ translateX: slideX }],
             },
           ]}
         >
-          <Text style={styles.timeBadgeText}>{currentGame.time} mins</Text>
-        </View>
+          <Text style={styles.gameTitle}>{currentGame.name}</Text>
 
-        <Text style={styles.gameDescription}>{currentGame.description}</Text>
-      </Animated.View>
+          <View
+            style={[
+              styles.timeBadge,
+              {
+                backgroundColor: circleColors.fill,
+                borderColor: circleColors.border,
+              },
+            ]}
+          >
+            <Text style={styles.timeBadgeText}>{currentGame.time} mins</Text>
+          </View>
 
-      {/* ====================================================================
-          BOTTOM CONTROLS: Aligned on the same level as Play / Install
-          ==================================================================== */}
+          <Text style={styles.gameDescription}>{currentGame.description}</Text>
+        </Animated.View>
+      )}
+
+      {/* BOTTOM CONTROLS */}
       <View style={styles.bottomControls}>
         <TouchableOpacity
           style={styles.arrowColumnButton}
           activeOpacity={0.7}
-          onPress={handlePrevGame}
+          onPress={() => triggerSlideTransition(-1)}
         >
           <View
             style={[
@@ -704,7 +575,7 @@ export default function Explore() {
         <TouchableOpacity
           style={styles.arrowColumnButton}
           activeOpacity={0.7}
-          onPress={handleNextGame}
+          onPress={() => triggerSlideTransition(1)}
         >
           <View
             style={[
@@ -724,9 +595,6 @@ export default function Explore() {
   );
 }
 
-// ============================================================================
-// 6. STYLES
-// ============================================================================
 const styles = StyleSheet.create({
   container: {
     flex: 1,
@@ -743,31 +611,6 @@ const styles = StyleSheet.create({
     width: "100%",
     height: "100%",
     resizeMode: "cover",
-  },
-  krillionArtStage: {
-    width: "100%",
-    height: "100%",
-    backgroundColor: "#8C2636",
-    justifyContent: "center",
-    alignItems: "center",
-  },
-  krillionGlowRing: {
-    position: "absolute",
-    width: 240,
-    height: 240,
-    borderRadius: 120,
-    backgroundColor: "#FF5E6C",
-    opacity: 0.25,
-  },
-  krillionEmoji: {
-    fontSize: 132,
-    marginBottom: 12,
-  },
-  krillionBadgeText: {
-    color: "#FFD4D9",
-    fontSize: 18,
-    fontWeight: "800",
-    letterSpacing: 4,
   },
   placeholderIconBox: {
     width: "100%",
