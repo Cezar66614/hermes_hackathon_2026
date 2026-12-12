@@ -4,6 +4,7 @@
 #include <sqlite3.h>
 #include <pthread.h>
 #include <stdio.h>
+#include <stdint.h>
 #include <string.h>
 
 
@@ -160,6 +161,8 @@ int database_free(database_t *db);
 int database_create_game(database_t *db,
                          const char *name,
                          const char *description, /* NULL or empty -> SQL NULL */
+                         const uint8_t *icon_data, /* NULL or 0 len -> SQL NULL */
+                         size_t icon_len,
                          int64_t time_seconds,    /* < 0 -> SQL NULL */
                          const char *download,
                          sqlite3_int64 *out_id,
@@ -288,6 +291,8 @@ int database_free(database_t *db) {
 int database_create_game(database_t *db,
                          const char *name,
                          const char *description,
+                         const uint8_t *icon_data,
+                         size_t icon_len,
                          int64_t time_seconds,
                          const char *download,
                          sqlite3_int64 *out_id,
@@ -308,7 +313,7 @@ int database_create_game(database_t *db,
     sqlite3_reset(stmt);
     sqlite3_clear_bindings(stmt);
 
-    /* Bind order: 1=name, 2=description, 3=icon (NULL), 4=time, 5=download */
+    /* Bind order: 1=name, 2=description, 3=icon (BLOB/NULL), 4=time, 5=download */
     sqlite3_bind_text(stmt, 1, name, -1, SQLITE_TRANSIENT);
 
     if (description && description[0]) {
@@ -317,7 +322,11 @@ int database_create_game(database_t *db,
         sqlite3_bind_null(stmt, 2);
     }
 
-    sqlite3_bind_null(stmt, 3); /* Image/icon disabled -> default NULL */
+    if (icon_data && icon_len > 0) {
+        sqlite3_bind_blob(stmt, 3, icon_data, (int)icon_len, SQLITE_TRANSIENT);
+    } else {
+        sqlite3_bind_null(stmt, 3);
+    }
 
     if (time_seconds >= 0) {
         sqlite3_bind_int64(stmt, 4, (sqlite3_int64)time_seconds);

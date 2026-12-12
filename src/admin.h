@@ -270,6 +270,31 @@ static bool admin___fetch_int_col_as_str(database_t *db,
     return found;
 }
 
+/* Fetches game icon BLOB and base64-encodes it into a heap string (`FIO_MEM_FREE`). */
+static fio_str_info_s admin___load_game_icon_b64(database_t *db, sqlite3_int64 game_id) {
+    fio_str_info_s out = {0};
+    if (!db || game_id <= 0) return out;
+
+    pthread_mutex_lock(&db->lock);
+    sqlite3_stmt *stmt = db->queries[DATABASE_QUERY_GET_GAME_ICON];
+    sqlite3_reset(stmt);
+    sqlite3_clear_bindings(stmt);
+    sqlite3_bind_int64(stmt, 1, game_id);
+
+    if (sqlite3_step(stmt) == SQLITE_ROW && sqlite3_column_type(stmt, 0) == SQLITE_BLOB) {
+        const void *blob = sqlite3_column_blob(stmt, 0);
+        const int bytes = sqlite3_column_bytes(stmt, 0);
+        if (blob && bytes > 0) {
+            fio_string_write_base64enc(&out, FIO_STRING_REALLOC, (const uint8_t *)blob, (size_t)bytes, 0);
+        }
+    }
+
+    sqlite3_reset(stmt);
+    sqlite3_clear_bindings(stmt);
+    pthread_mutex_unlock(&db->lock);
+    return out;
+}
+
 /* Loads all editable fields for `game_id`. Caller must NOT hold `db->lock`. */
 static bool admin___load_game_fields(database_t *db,
                                      sqlite3_int64 game_id,
@@ -406,6 +431,28 @@ static int admin___exec_update_int64(database_t *db,
     return (rc == SQLITE_DONE) ? 0 : -1;
 }
 
+static int admin___exec_update_blob(database_t *db,
+                                    enum database_query q,
+                                    sqlite3_int64 row_id,
+                                    const uint8_t *data,
+                                    size_t len) {
+    sqlite3_stmt *stmt = db->queries[q];
+    sqlite3_reset(stmt);
+    sqlite3_clear_bindings(stmt);
+
+    if (data && len > 0) {
+        sqlite3_bind_blob(stmt, 1, data, (int)len, SQLITE_TRANSIENT);
+    } else {
+        sqlite3_bind_null(stmt, 1);
+    }
+    sqlite3_bind_int64(stmt, 2, row_id);
+
+    int rc = sqlite3_step(stmt);
+    sqlite3_reset(stmt);
+    sqlite3_clear_bindings(stmt);
+    return (rc == SQLITE_DONE) ? 0 : -1;
+}
+
 static void admin___format_db_error(database_t *db,
                                     const char *entity_label,
                                     const char *unique_fields_desc,
@@ -428,11 +475,14 @@ static void admin___format_db_error(database_t *db,
     }
 }
 
-/* Atomically updates name, description, time, and download using UPDATE queries */
+/* Atomically updates name, description, icon (if provided/cleared), time, and download */
 static int admin___update_game(database_t *db,
                                sqlite3_int64 game_id,
                                const char *name,
                                const char *description,
+                               const uint8_t *icon_data,
+                               size_t icon_len,
+                               bool clear_icon,
                                int64_t time_seconds,
                                const char *download,
                                char *err_buf,
@@ -469,6 +519,20 @@ static int admin___update_game(database_t *db,
         }
         sqlite3_exec(db->handle, "ROLLBACK;", NULL, NULL, NULL);
         goto done;
+    }
+
+    if (clear_icon) {
+        if (admin___exec_update_blob(db, DATABASE_QUERY_UPDATE_GAME_ICON, game_id, NULL, 0) != 0) {
+            admin___format_db_error(db, "game", "name or download URL", err_buf, err_buf_len);
+            sqlite3_exec(db->handle, "ROLLBACK;", NULL, NULL, NULL);
+            goto done;
+        }
+    } else if (icon_data && icon_len > 0) {
+        if (admin___exec_update_blob(db, DATABASE_QUERY_UPDATE_GAME_ICON, game_id, icon_data, icon_len) != 0) {
+            admin___format_db_error(db, "game", "name or download URL", err_buf, err_buf_len);
+            sqlite3_exec(db->handle, "ROLLBACK;", NULL, NULL, NULL);
+            goto done;
+        }
     }
 
     if (sqlite3_exec(db->handle, "COMMIT;", NULL, NULL, NULL) != SQLITE_OK) {
@@ -1013,6 +1077,7 @@ typedef struct {
     const char *description;
     const char *time_str;
     const char *download;
+    const char *icon_b64;
 
     const char *tag_warning;
     const char *tag_success;
@@ -1212,6 +1277,7 @@ static void admin___render_dashboard(fio_http_s *h,
     /* FOSS scratch-pad tab controls */
     fio_str_info_s foss_rows = admin___build_foss_rows_html(v ? v->foss_query : NULL);
     const char *active_tab = (v && v->open_foss_tab) ? "foss" : "main";
+    const char *icon_b64_val = (v && v->icon_b64) ? v->icon_b64 : "";
 
     const admin_tpl_var_t vars[] = {
         TPL_VAR("{{GAME_RESET_LINK}}",   game_reset_link),
@@ -1221,6 +1287,7 @@ static void admin___render_dashboard(fio_http_s *h,
         TPL_VAR("{{GAME_TIME}}",         esc_time),
         TPL_VAR("{{GAME_DOWNLOAD}}",     esc_dl),
         TPL_VAR("{{GAME_DESCRIPTION}}",  esc_desc),
+        TPL_VAR("{{GAME_ICON_B64}}",     icon_b64_val),
         TPL_VAR("{{GAME_DELETE_BTN}}",   game_delete_btn_html),
         TPL_VAR("{{GAME_SUBMIT_LABEL}}", game_submit_label),
 
@@ -1343,6 +1410,7 @@ void admin_handle_admin(fio_http_s *h, database_t *db) {
         }
     }
 
+    fio_str_info_s loaded_icon_b64 = {0};
     if (edit_id > 0) {
         if (admin___load_game_fields(db, edit_id,
                                      name_buf, sizeof(name_buf),
@@ -1355,6 +1423,9 @@ void admin_handle_admin(fio_http_s *h, database_t *db) {
             view.description = desc_buf;
             view.time_str    = time_buf;
             view.download    = dl_buf;
+
+            loaded_icon_b64  = admin___load_game_icon_b64(db, edit_id);
+            view.icon_b64    = loaded_icon_b64.buf;
         } else {
             snprintf(warn_msg, sizeof(warn_msg), "Game ID %lld was not found in the database.", (long long)edit_id);
             view.warning = warn_msg;
@@ -1397,6 +1468,9 @@ void admin_handle_admin(fio_http_s *h, database_t *db) {
 
     admin___render_dashboard(h, db, 200, &view);
 
+    if (loaded_icon_b64.buf) {
+        FIO_MEM_FREE(loaded_icon_b64.buf, loaded_icon_b64.capa);
+    }
     if (has_picked_foss) {
         foss_finder_free_game(&picked_foss);
     }
@@ -1419,8 +1493,11 @@ void admin_handle_admin_game(fio_http_s *h, database_t *db) {
     char desc_buf[1024] = {0};
     char time_buf[32]   = {0};
     char dl_buf[512]    = {0};
+    fio_str_info_s icon_b64_str = {0};
+    bool clear_icon = false;
 
-    fio_str_info_s body = fio_http_body_read(h, 8192);
+    /* Allow up to 512 KB for base64-encoded 512x512 JPEG + form fields */
+    fio_str_info_s body = fio_http_body_read(h, 524288);
     if (body.buf && body.len > 0) {
         FIO_URL_QUERY_EACH(FIO_BUF_INFO2(body.buf, body.len), q) {
             if (q.name.len == 2 && memcmp(q.name.buf, "id", 2) == 0) {
@@ -1443,7 +1520,24 @@ void admin_handle_admin_game(fio_http_s *h, database_t *db) {
                 fio_str_info_s dst = FIO_STR_INFO3(dl_buf, 0, sizeof(dl_buf) - 1);
                 fio_string_write_url_dec(&dst, NULL, q.value.buf, q.value.len);
                 dl_buf[dst.len] = '\0';
+            } else if (q.name.len == 8 && memcmp(q.name.buf, "icon_b64", 8) == 0 && q.value.len > 0) {
+                fio_string_write_url_dec(&icon_b64_str, FIO_STRING_REALLOC, q.value.buf, q.value.len);
+            } else if (q.name.len == 10 && memcmp(q.name.buf, "clear_icon", 10) == 0 && q.value.len > 0) {
+                clear_icon = true;
             }
+        }
+    }
+
+    /* Decode base64 into raw JPEG bytes */
+    fio_str_info_s icon_raw = {0};
+    if (!clear_icon && icon_b64_str.buf && icon_b64_str.len > 0) {
+        fio_string_write_base64dec(&icon_raw, FIO_STRING_REALLOC, icon_b64_str.buf, icon_b64_str.len);
+        /* Verify JPEG SOI magic bytes (0xFF 0xD8) */
+        if (icon_raw.len < 4 ||
+            (uint8_t)icon_raw.buf[0] != 0xFF ||
+            (uint8_t)icon_raw.buf[1] != 0xD8) {
+            if (icon_raw.buf) FIO_MEM_FREE(icon_raw.buf, icon_raw.capa);
+            icon_raw = (fio_str_info_s){0};
         }
     }
 
@@ -1453,6 +1547,7 @@ void admin_handle_admin_game(fio_http_s *h, database_t *db) {
         .description = desc_buf,
         .time_str    = time_buf,
         .download    = dl_buf,
+        .icon_b64    = clear_icon ? "" : icon_b64_str.buf,
     };
 
     /* Parse optional time (empty -> -1 -> SQL NULL) */
@@ -1464,7 +1559,7 @@ void admin_handle_admin_game(fio_http_s *h, database_t *db) {
         if (errno != 0 || *endptr != '\0' || parsed < 0) {
             view.warning = "Time must be a non-negative integer (in seconds), or left blank.";
             admin___render_dashboard(h, db, 400, &view);
-            return;
+            goto cleanup;
         }
         time_seconds = (int64_t)parsed;
     }
@@ -1477,34 +1572,40 @@ void admin_handle_admin_game(fio_http_s *h, database_t *db) {
         if (!admin___parse_positive_i64(id_buf, strlen(id_buf), &target_id)) {
             view.warning = "Invalid game ID.";
             admin___render_dashboard(h, db, 400, &view);
-            return;
+            goto cleanup;
         }
 
-        if (admin___update_game(db, target_id, name_buf, desc_buf, time_seconds, dl_buf,
-                                err_msg, sizeof(err_msg)) != 0) {
+        if (admin___update_game(db, target_id, name_buf, desc_buf,
+                                (const uint8_t *)icon_raw.buf, icon_raw.len, clear_icon,
+                                time_seconds, dl_buf, err_msg, sizeof(err_msg)) != 0) {
             view.warning = err_msg[0] ? err_msg : "Failed to update game.";
             admin___render_dashboard(h, db, 400, &view);
-            return;
+            goto cleanup;
         }
 
         char loc[64];
         int loc_len = snprintf(loc, sizeof(loc), "/admin?updated=%lld", (long long)target_id);
         admin___redirect(h, loc, (size_t)loc_len);
-        return;
+        goto cleanup;
     }
 
     /* Create mode when `id` is empty */
     sqlite3_int64 new_id = 0;
-    if (database_create_game(db, name_buf, desc_buf, time_seconds, dl_buf,
-                             &new_id, err_msg, sizeof(err_msg)) != 0) {
+    if (database_create_game(db, name_buf, desc_buf,
+                             (const uint8_t *)icon_raw.buf, icon_raw.len,
+                             time_seconds, dl_buf, &new_id, err_msg, sizeof(err_msg)) != 0) {
         view.warning = err_msg[0] ? err_msg : "Failed to create game.";
         admin___render_dashboard(h, db, 400, &view);
-        return;
+        goto cleanup;
     }
 
     char loc[64];
     int loc_len = snprintf(loc, sizeof(loc), "/admin?created=%lld", (long long)new_id);
     admin___redirect(h, loc, (size_t)loc_len);
+
+cleanup:
+    if (icon_b64_str.buf) FIO_MEM_FREE(icon_b64_str.buf, icon_b64_str.capa);
+    if (icon_raw.buf) FIO_MEM_FREE(icon_raw.buf, icon_raw.capa);
 }
 
 void admin_handle_admin_game_delete(fio_http_s *h, database_t *db) {
@@ -1525,7 +1626,7 @@ void admin_handle_admin_game_delete(fio_http_s *h, database_t *db) {
     char time_buf[32]   = {0};
     char dl_buf[512]    = {0};
 
-    fio_str_info_s body = fio_http_body_read(h, 8192);
+    fio_str_info_s body = fio_http_body_read(h, 524288);
     if (body.buf && body.len > 0) {
         FIO_URL_QUERY_EACH(FIO_BUF_INFO2(body.buf, body.len), q) {
             if (q.name.len == 2 && memcmp(q.name.buf, "id", 2) == 0) {

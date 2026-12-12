@@ -64,8 +64,20 @@
                         <textarea id="g-desc" name="description" rows="3">{{GAME_DESCRIPTION}}</textarea>
                     </div>
                     <div class="field full">
-                        <label for="g-img">Image <span class="hint">(disabled — defaults to NULL)</span></label>
-                        <input id="g-img" type="file" disabled>
+                        <label for="g-img">Icon <span class="hint">(auto-resized &amp; encoded to 512&times;512 JPG Base64)</span></label>
+                        <input id="g-img" type="file" accept="image/*">
+                        <input id="g-img-b64" name="icon_b64" type="hidden" value="{{GAME_ICON_B64}}">
+                        <div style="display:flex; align-items:center; gap:1rem; margin-top:0.5rem;">
+                            <img id="g-img-preview" alt="Icon preview"
+                                 style="width:96px; height:96px; object-fit:cover; border:1px solid #ccc; border-radius:6px; display:none;">
+                            <div style="display:flex; flex-direction:column; gap:0.35rem;">
+                                <span id="g-img-status" class="hint">No icon selected (defaults to NULL).</span>
+                                <label style="font-weight:400; font-size:0.85rem; display:flex; align-items:center; gap:0.4rem;">
+                                    <input id="g-img-clear" name="clear_icon" type="checkbox" value="1">
+                                    Remove / set icon to NULL
+                                </label>
+                            </div>
+                        </div>
                     </div>
                 </div>
                 <div class="actions">
@@ -209,6 +221,77 @@
         });
     }
     switchTab('{{ACTIVE_TAB}}');
+</script>
+<script>
+    (function () {
+        const fileInput = document.getElementById('g-img');
+        const b64Input  = document.getElementById('g-img-b64');
+        const preview   = document.getElementById('g-img-preview');
+        const statusEl  = document.getElementById('g-img-status');
+        const clearChk  = document.getElementById('g-img-clear');
+
+        function syncPreview() {
+            const b64 = b64Input.value.trim();
+            if (b64 && !clearChk.checked) {
+                preview.src = 'data:image/jpeg;base64,' + b64;
+                preview.style.display = 'block';
+                const approxBytes = Math.round((b64.length * 3) / 4);
+                statusEl.textContent = '512×512 JPEG ready (~' + Math.round(approxBytes / 1024) + ' KB)';
+            } else {
+                preview.removeAttribute('src');
+                preview.style.display = 'none';
+                statusEl.textContent = clearChk.checked
+                    ? 'Icon will be cleared (NULL) on save.'
+                    : 'No icon selected (defaults to NULL).';
+            }
+        }
+
+        fileInput.addEventListener('change', function () {
+            const file = fileInput.files && fileInput.files[0];
+            if (!file) return;
+
+            const reader = new FileReader();
+            reader.onload = function (ev) {
+                const img = new Image();
+                img.onload = function () {
+                    const canvas = document.createElement('canvas');
+                    canvas.width = 512;
+                    canvas.height = 512;
+                    const ctx = canvas.getContext('2d');
+
+                    /* Fill white background in case source has transparency (PNG/WebP/SVG) */
+                    ctx.fillStyle = '#ffffff';
+                    ctx.fillRect(0, 0, 512, 512);
+
+                    /* Center-crop to square and scale to 512x512 */
+                    const side = Math.min(img.width, img.height);
+                    const sx = (img.width - side) / 2;
+                    const sy = (img.height - side) / 2;
+                    ctx.drawImage(img, sx, sy, side, side, 0, 0, 512, 512);
+
+                    const dataUrl = canvas.toDataURL('image/jpeg', 0.88);
+                    b64Input.value = dataUrl.split(',')[1] || '';
+                    clearChk.checked = false;
+                    syncPreview();
+                };
+                img.onerror = function () {
+                    statusEl.textContent = 'Could not decode selected image file.';
+                };
+                img.src = ev.target.result;
+            };
+            reader.readAsDataURL(file);
+        });
+
+        clearChk.addEventListener('change', function () {
+            if (clearChk.checked) {
+                fileInput.value = '';
+                b64Input.value = '';
+            }
+            syncPreview();
+        });
+
+        syncPreview();
+    })();
 </script>
 </body>
 </html>
