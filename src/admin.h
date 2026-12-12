@@ -973,6 +973,21 @@ static char *admin___read_file(const char *path, size_t *out_len) {
     return buf;
 }
 
+static const void *admin___memmem(const void *haystack, size_t hlen,
+                                  const void *needle, size_t nlen) {
+    if (nlen == 0) return haystack;
+    if (hlen < nlen) return NULL;
+    const unsigned char *h = (const unsigned char *)haystack;
+    const unsigned char *n = (const unsigned char *)needle;
+    const size_t limit = hlen - nlen;
+    for (size_t i = 0; i <= limit; i++) {
+        if (h[i] == n[0] && memcmp(h + i, n, nlen) == 0) {
+            return h + i;
+        }
+    }
+    return NULL;
+}
+
 /* Renders `tpl` by substituting `vars[0..var_count-1]` into a dynamic `fio_str_info_s` */
 static fio_str_info_s admin___render_template(const char *tpl,
                                               size_t tpl_len,
@@ -983,7 +998,7 @@ static fio_str_info_s admin___render_template(const char *tpl,
     const char *end = tpl + tpl_len;
 
     while (p < end) {
-        const char *open = memmem(p, (size_t)(end - p), "{{", 2);
+        const char *open = admin___memmem(p, (size_t)(end - p), "{{", 2);
         if (!open) {
             fio_string_write(&out, FIO_STRING_REALLOC, p, (size_t)(end - p));
             break;
@@ -993,7 +1008,7 @@ static fio_str_info_s admin___render_template(const char *tpl,
             fio_string_write(&out, FIO_STRING_REALLOC, p, (size_t)(open - p));
         }
 
-        const char *close = memmem(open + 2, (size_t)(end - (open + 2)), "}}", 2);
+        const char *close = admin___memmem(open + 2, (size_t)(end - (open + 2)), "}}", 2);
         if (!close) {
             fio_string_write(&out, FIO_STRING_REALLOC, open, (size_t)(end - open));
             break;

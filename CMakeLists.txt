@@ -1,4 +1,4 @@
-cmake_minimum_required(VERSION 4.4)
+cmake_minimum_required(VERSION 4.3.1)
 project(experience_garden C)
 
 set(
@@ -37,6 +37,8 @@ target_link_libraries(${PROJECT_NAME} PRIVATE OpenSSL::SSL OpenSSL::Crypto)
 
 find_package(CURL REQUIRED)
 target_link_libraries(${PROJECT_NAME} PRIVATE CURL::libcurl)
+
+target_link_libraries(${PROJECT_NAME} PRIVATE ws2_32 bcrypt crypt32)
 
 target_compile_options(${PROJECT_NAME} PRIVATE -Wall -Wextra -pedantic)
 target_compile_options(${PROJECT_NAME} PRIVATE -Wno-unused-variable -Wno-unused-parameter -Wno-unused-function)

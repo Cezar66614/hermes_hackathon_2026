@@ -1,11 +1,11 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <project version="4">
   <component name="DataSourceManagerImpl" format="xml" multifile-model="true">
-    <data-source source="LOCAL" name="experience_garden.db" uuid="a23a9b90-f22f-4186-a8c8-91efa6ef09ef">
+    <data-source source="LOCAL" name="experience_garden.db" uuid="dbe23bda-95df-4c87-8322-067e09f21933">
       <driver-ref>sqlite.xerial</driver-ref>
       <synchronize>true</synchronize>
       <jdbc-driver>org.sqlite.JDBC</jdbc-driver>
-      <jdbc-url>jdbc:sqlite:$PROJECT_DIR$/build/asan-ubsan/experience_garden.db</jdbc-url>
+      <jdbc-url>jdbc:sqlite:C:\Users\user\hermes_hackathon_2026_backend\demo\experience_garden.db</jdbc-url>
       <working-dir>$ProjectFileDir$</working-dir>
     </data-source>
   </component>

@@ -489,11 +489,11 @@ int main(void) {
     }
 
     fio_state_callback_add(FIO_CALL_AT_EXIT, on_server_stop, NULL);
-    if (!fio_http_listen("http://0.0.0.0:3000", .on_http = on_http_request)) {
+    if (!fio_http_listen("http://10.106.123.115:3000", .on_http = on_http_request)) {
         perror("Failed to start HTTP server");
         database_free(&db);
         return 1;
     }
-    fio_io_start(4);
+    fio_io_start(0);
     return 0;
 }
