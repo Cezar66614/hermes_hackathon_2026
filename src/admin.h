@@ -1,11 +1,16 @@
 #ifndef ADMIN_H
 #define ADMIN_H
 
+void admin_handle_admin_css(fio_http_s *h);
 void admin_handle_admin(fio_http_s *h, database_t *db);
 void admin_handle_admin_game(fio_http_s *h, database_t *db);
 void admin_handle_admin_game_delete(fio_http_s *h, database_t *db);
+void admin_handle_admin_tag(fio_http_s *h, database_t *db);
+void admin_handle_admin_tag_delete(fio_http_s *h, database_t *db);
 void admin_handle_admin_login(fio_http_s *h);
 void admin_handle_admin_logout(fio_http_s *h);
+void admin_handle_admin_game_tag(fio_http_s *h, database_t *db);
+void admin_handle_admin_game_tag_delete(fio_http_s *h, database_t *db);
 
 #ifdef ADMIN_IMPL
 #undef ADMIN_IMPL
@@ -213,7 +218,7 @@ static bool admin___is_authenticated(fio_http_s *h) {
 
 static bool admin___fetch_text_col(database_t *db,
                                    enum database_query q,
-                                   sqlite3_int64 game_id,
+                                   sqlite3_int64 row_id,
                                    char *out_buf,
                                    size_t out_cap) {
     if (!out_buf || out_cap == 0) return false;
@@ -222,7 +227,7 @@ static bool admin___fetch_text_col(database_t *db,
     sqlite3_stmt *stmt = db->queries[q];
     sqlite3_reset(stmt);
     sqlite3_clear_bindings(stmt);
-    sqlite3_bind_int64(stmt, 1, game_id);
+    sqlite3_bind_int64(stmt, 1, row_id);
 
     bool found = false;
     if (sqlite3_step(stmt) == SQLITE_ROW) {
@@ -240,7 +245,7 @@ static bool admin___fetch_text_col(database_t *db,
 
 static bool admin___fetch_int_col_as_str(database_t *db,
                                          enum database_query q,
-                                         sqlite3_int64 game_id,
+                                         sqlite3_int64 row_id,
                                          char *out_buf,
                                          size_t out_cap) {
     if (!out_buf || out_cap == 0) return false;
@@ -249,7 +254,7 @@ static bool admin___fetch_int_col_as_str(database_t *db,
     sqlite3_stmt *stmt = db->queries[q];
     sqlite3_reset(stmt);
     sqlite3_clear_bindings(stmt);
-    sqlite3_bind_int64(stmt, 1, game_id);
+    sqlite3_bind_int64(stmt, 1, row_id);
 
     bool found = false;
     if (sqlite3_step(stmt) == SQLITE_ROW) {
@@ -285,11 +290,26 @@ static bool admin___load_game_fields(database_t *db,
     return exists;
 }
 
-/* Builds `<option>` elements for all games (`id` + `name`) */
-static void admin___build_game_options_html(database_t *db,
-                                            sqlite3_int64 selected_id,
-                                            char *out_html,
-                                            size_t out_cap) {
+/* Loads editable fields for `tag_id`. Caller must NOT hold `db->lock`. */
+static bool admin___load_tag_fields(database_t *db,
+                                    sqlite3_int64 tag_id,
+                                    char *name_buf,
+                                    size_t name_cap) {
+    if (!db || tag_id <= 0) return false;
+
+    pthread_mutex_lock(&db->lock);
+    bool exists = admin___fetch_text_col(db, DATABASE_QUERY_GET_TAG_NAME, tag_id, name_buf, name_cap);
+    pthread_mutex_unlock(&db->lock);
+    return exists;
+}
+
+/* Builds `<option>` elements for all rows (`id` + `name`) from `list_q` and `name_q` */
+static void admin___build_options_html(database_t *db,
+                                       enum database_query list_q,
+                                       enum database_query name_q,
+                                       sqlite3_int64 selected_id,
+                                       char *out_html,
+                                       size_t out_cap) {
     if (!out_html || out_cap == 0) return;
     out_html[0] = '\0';
     if (!db) return;
@@ -300,7 +320,7 @@ static void admin___build_game_options_html(database_t *db,
 
     pthread_mutex_lock(&db->lock);
 
-    sqlite3_stmt *list_stmt = db->queries[DATABASE_QUERY_GET_GAMES];
+    sqlite3_stmt *list_stmt = db->queries[list_q];
     sqlite3_reset(list_stmt);
     while (sqlite3_step(list_stmt) == SQLITE_ROW) {
         if (count == cap) {
@@ -318,7 +338,7 @@ static void admin___build_game_options_html(database_t *db,
     for (size_t i = 0; i < count; i++) {
         char raw_name[256] = {0};
         char esc_name[512] = {0};
-        if (!admin___fetch_text_col(db, DATABASE_QUERY_GET_GAME_NAME, ids[i], raw_name, sizeof(raw_name))) {
+        if (!admin___fetch_text_col(db, name_q, ids[i], raw_name, sizeof(raw_name))) {
             continue;
         }
         admin___html_escape(esc_name, sizeof(esc_name), raw_name);
@@ -345,7 +365,7 @@ static void admin___build_game_options_html(database_t *db,
 
 static int admin___exec_update_text(database_t *db,
                                     enum database_query q,
-                                    sqlite3_int64 game_id,
+                                    sqlite3_int64 row_id,
                                     const char *val,
                                     bool empty_as_null) {
     sqlite3_stmt *stmt = db->queries[q];
@@ -357,7 +377,7 @@ static int admin___exec_update_text(database_t *db,
     } else {
         sqlite3_bind_text(stmt, 1, val ? val : "", -1, SQLITE_TRANSIENT);
     }
-    sqlite3_bind_int64(stmt, 2, game_id);
+    sqlite3_bind_int64(stmt, 2, row_id);
 
     int rc = sqlite3_step(stmt);
     sqlite3_reset(stmt);
@@ -367,7 +387,7 @@ static int admin___exec_update_text(database_t *db,
 
 static int admin___exec_update_int64(database_t *db,
                                      enum database_query q,
-                                     sqlite3_int64 game_id,
+                                     sqlite3_int64 row_id,
                                      int64_t val_or_neg) {
     sqlite3_stmt *stmt = db->queries[q];
     sqlite3_reset(stmt);
@@ -378,7 +398,7 @@ static int admin___exec_update_int64(database_t *db,
     } else {
         sqlite3_bind_null(stmt, 1);
     }
-    sqlite3_bind_int64(stmt, 2, game_id);
+    sqlite3_bind_int64(stmt, 2, row_id);
 
     int rc = sqlite3_step(stmt);
     sqlite3_reset(stmt);
@@ -386,13 +406,17 @@ static int admin___exec_update_int64(database_t *db,
     return (rc == SQLITE_DONE) ? 0 : -1;
 }
 
-static void admin___format_db_error(database_t *db, char *err_buf, size_t err_buf_len) {
+static void admin___format_db_error(database_t *db,
+                                    const char *entity_label,
+                                    const char *unique_fields_desc,
+                                    char *err_buf,
+                                    size_t err_buf_len) {
     if (!err_buf || err_buf_len == 0) return;
     const int ext = sqlite3_extended_errcode(db->handle);
     if (ext == SQLITE_CONSTRAINT_UNIQUE || ext == SQLITE_CONSTRAINT_PRIMARYKEY) {
         snprintf(err_buf, err_buf_len,
-                 "Unique constraint failed: another game already uses that name or download URL (%s).",
-                 sqlite3_errmsg(db->handle));
+                 "Unique constraint failed: another %s already uses that %s (%s).",
+                 entity_label, unique_fields_desc, sqlite3_errmsg(db->handle));
     } else if (ext == SQLITE_CONSTRAINT_NOTNULL) {
         snprintf(err_buf, err_buf_len,
                  "Missing required field (%s).",
@@ -425,7 +449,7 @@ static int admin___update_game(database_t *db,
     pthread_mutex_lock(&db->lock);
 
     if (sqlite3_exec(db->handle, "BEGIN IMMEDIATE;", NULL, NULL, NULL) != SQLITE_OK) {
-        admin___format_db_error(db, err_buf, err_buf_len);
+        admin___format_db_error(db, "game", "name or download URL", err_buf, err_buf_len);
         pthread_mutex_unlock(&db->lock);
         return -1;
     }
@@ -434,7 +458,7 @@ static int admin___update_game(database_t *db,
         admin___exec_update_text(db, DATABASE_QUERY_UPDATE_GAME_DESCRIPTION, game_id, description, true) != 0 ||
         admin___exec_update_int64(db, DATABASE_QUERY_UPDATE_GAME_TIME, game_id, time_seconds) != 0 ||
         admin___exec_update_text(db, DATABASE_QUERY_UPDATE_GAME_DOWNLOAD, game_id, download, false) != 0) {
-        admin___format_db_error(db, err_buf, err_buf_len);
+        admin___format_db_error(db, "game", "name or download URL", err_buf, err_buf_len);
         sqlite3_exec(db->handle, "ROLLBACK;", NULL, NULL, NULL);
         goto done;
     }
@@ -448,7 +472,7 @@ static int admin___update_game(database_t *db,
     }
 
     if (sqlite3_exec(db->handle, "COMMIT;", NULL, NULL, NULL) != SQLITE_OK) {
-        admin___format_db_error(db, err_buf, err_buf_len);
+        admin___format_db_error(db, "game", "name or download URL", err_buf, err_buf_len);
         sqlite3_exec(db->handle, "ROLLBACK;", NULL, NULL, NULL);
         goto done;
     }
@@ -486,7 +510,7 @@ static int admin___delete_game(database_t *db,
     sqlite3_clear_bindings(stmt);
 
     if (rc != SQLITE_DONE) {
-        admin___format_db_error(db, err_buf, err_buf_len);
+        admin___format_db_error(db, "game", "name or download URL", err_buf, err_buf_len);
         goto done;
     }
 
@@ -504,59 +528,482 @@ done:
     return result;
 }
 
+/* Creates a tag using DATABASE_QUERY_CREATE_TAG */
+static int admin___create_tag(database_t *db,
+                              const char *name,
+                              sqlite3_int64 *out_id,
+                              char *err_buf,
+                              size_t err_buf_len) {
+    if (err_buf && err_buf_len > 0) err_buf[0] = '\0';
+    if (!db || !name || !name[0]) {
+        if (err_buf && err_buf_len > 0) {
+            snprintf(err_buf, err_buf_len, "Tag Name is required.");
+        }
+        return -1;
+    }
+
+    int result = -1;
+    pthread_mutex_lock(&db->lock);
+
+    sqlite3_stmt *stmt = db->queries[DATABASE_QUERY_CREATE_TAG];
+    sqlite3_reset(stmt);
+    sqlite3_clear_bindings(stmt);
+    sqlite3_bind_text(stmt, 1, name, -1, SQLITE_TRANSIENT);
+
+    int rc = sqlite3_step(stmt);
+    if (rc == SQLITE_ROW) {
+        if (out_id) *out_id = sqlite3_column_int64(stmt, 0);
+        result = 0;
+    } else {
+        admin___format_db_error(db, "tag", "name", err_buf, err_buf_len);
+    }
+
+    sqlite3_reset(stmt);
+    sqlite3_clear_bindings(stmt);
+    pthread_mutex_unlock(&db->lock);
+    return result;
+}
+
+/* Updates `tag_id` using DATABASE_QUERY_UPDATE_TAG_NAME */
+static int admin___update_tag(database_t *db,
+                              sqlite3_int64 tag_id,
+                              const char *name,
+                              char *err_buf,
+                              size_t err_buf_len) {
+    if (err_buf && err_buf_len > 0) err_buf[0] = '\0';
+    if (!db || tag_id <= 0 || !name || !name[0]) {
+        if (err_buf && err_buf_len > 0) {
+            snprintf(err_buf, err_buf_len, "Valid Tag ID and Name are required.");
+        }
+        return -1;
+    }
+
+    int result = -1;
+    pthread_mutex_lock(&db->lock);
+
+    if (admin___exec_update_text(db, DATABASE_QUERY_UPDATE_TAG_NAME, tag_id, name, false) != 0) {
+        admin___format_db_error(db, "tag", "name", err_buf, err_buf_len);
+        goto done;
+    }
+
+    if (sqlite3_changes(db->handle) == 0) {
+        if (err_buf && err_buf_len > 0) {
+            snprintf(err_buf, err_buf_len, "Tag ID %lld does not exist.", (long long)tag_id);
+        }
+        goto done;
+    }
+
+    result = 0;
+
+done:
+    pthread_mutex_unlock(&db->lock);
+    return result;
+}
+
+/* Deletes `tag_id` using DATABASE_QUERY_DELETE_TAG */
+static int admin___delete_tag(database_t *db,
+                              sqlite3_int64 tag_id,
+                              char *err_buf,
+                              size_t err_buf_len) {
+    if (err_buf && err_buf_len > 0) err_buf[0] = '\0';
+    if (!db || tag_id <= 0) {
+        if (err_buf && err_buf_len > 0) {
+            snprintf(err_buf, err_buf_len, "Invalid tag ID.");
+        }
+        return -1;
+    }
+
+    int result = -1;
+    pthread_mutex_lock(&db->lock);
+
+    sqlite3_stmt *stmt = db->queries[DATABASE_QUERY_DELETE_TAG];
+    sqlite3_reset(stmt);
+    sqlite3_clear_bindings(stmt);
+    sqlite3_bind_int64(stmt, 1, tag_id);
+
+    int rc = sqlite3_step(stmt);
+    sqlite3_reset(stmt);
+    sqlite3_clear_bindings(stmt);
+
+    if (rc != SQLITE_DONE) {
+        admin___format_db_error(db, "tag", "name", err_buf, err_buf_len);
+        goto done;
+    }
+
+    if (sqlite3_changes(db->handle) == 0) {
+        if (err_buf && err_buf_len > 0) {
+            snprintf(err_buf, err_buf_len, "Tag ID %lld does not exist.", (long long)tag_id);
+        }
+        goto done;
+    }
+
+    result = 0;
+
+done:
+    pthread_mutex_unlock(&db->lock);
+    return result;
+}
+
+/* Creates a game-tag association using DATABASE_QUERY_CREATE_GAME_TAG */
+static int admin___create_game_tag(database_t *db,
+                                   sqlite3_int64 game_id,
+                                   sqlite3_int64 tag_id,
+                                   char *err_buf,
+                                   size_t err_buf_len) {
+    if (err_buf && err_buf_len > 0) err_buf[0] = '\0';
+    if (!db || game_id <= 0 || tag_id <= 0) {
+        if (err_buf && err_buf_len > 0) {
+            snprintf(err_buf, err_buf_len, "Both a valid Game and Tag are required.");
+        }
+        return -1;
+    }
+
+    int result = -1;
+    pthread_mutex_lock(&db->lock);
+
+    sqlite3_stmt *stmt = db->queries[DATABASE_QUERY_CREATE_GAME_TAG];
+    sqlite3_reset(stmt);
+    sqlite3_clear_bindings(stmt);
+    sqlite3_bind_int64(stmt, 1, game_id);
+    sqlite3_bind_int64(stmt, 2, tag_id);
+
+    int rc = sqlite3_step(stmt);
+    sqlite3_reset(stmt);
+    sqlite3_clear_bindings(stmt);
+
+    if (rc == SQLITE_DONE) {
+        result = 0;
+    } else {
+        const int ext = sqlite3_extended_errcode(db->handle);
+        if (ext == SQLITE_CONSTRAINT_PRIMARYKEY || ext == SQLITE_CONSTRAINT_UNIQUE) {
+            snprintf(err_buf, err_buf_len,
+                     "Game #%lld is already associated with Tag #%lld.",
+                     (long long)game_id, (long long)tag_id);
+        } else if (ext == SQLITE_CONSTRAINT_FOREIGNKEY) {
+            snprintf(err_buf, err_buf_len,
+                     "Selected Game or Tag no longer exists.");
+        } else {
+            admin___format_db_error(db, "association", "game and tag pair", err_buf, err_buf_len);
+        }
+    }
+
+    pthread_mutex_unlock(&db->lock);
+    return result;
+}
+
+/* Deletes a game-tag association using DATABASE_QUERY_DELETE_GAME_TAG */
+static int admin___delete_game_tag(database_t *db,
+                                   sqlite3_int64 game_id,
+                                   sqlite3_int64 tag_id,
+                                   char *err_buf,
+                                   size_t err_buf_len) {
+    if (err_buf && err_buf_len > 0) err_buf[0] = '\0';
+    if (!db || game_id <= 0 || tag_id <= 0) {
+        if (err_buf && err_buf_len > 0) {
+            snprintf(err_buf, err_buf_len, "Valid Game ID and Tag ID are required.");
+        }
+        return -1;
+    }
+
+    int result = -1;
+    pthread_mutex_lock(&db->lock);
+
+    sqlite3_stmt *stmt = db->queries[DATABASE_QUERY_DELETE_GAME_TAG];
+    sqlite3_reset(stmt);
+    sqlite3_clear_bindings(stmt);
+    sqlite3_bind_int64(stmt, 1, game_id);
+    sqlite3_bind_int64(stmt, 2, tag_id);
+
+    int rc = sqlite3_step(stmt);
+    sqlite3_reset(stmt);
+    sqlite3_clear_bindings(stmt);
+
+    if (rc != SQLITE_DONE) {
+        admin___format_db_error(db, "association", "game and tag pair", err_buf, err_buf_len);
+        goto done;
+    }
+
+    if (sqlite3_changes(db->handle) == 0) {
+        snprintf(err_buf, err_buf_len,
+                 "Association between Game #%lld and Tag #%lld does not exist.",
+                 (long long)game_id, (long long)tag_id);
+        goto done;
+    }
+
+    result = 0;
+
+done:
+    pthread_mutex_unlock(&db->lock);
+    return result;
+}
+
+/* Builds HTML rows/items for all existing game-tag pairs */
+static void admin___build_game_tag_list_html(database_t *db, char *out_html, size_t out_cap) {
+    if (!out_html || out_cap == 0) return;
+    out_html[0] = '\0';
+    if (!db) return;
+
+    pthread_mutex_lock(&db->lock);
+    sqlite3_stmt *stmt = db->queries[DATABASE_QUERY_GET_GAME_TAGS];
+    sqlite3_reset(stmt);
+
+    size_t pos = 0;
+    size_t row_count = 0;
+
+    while (sqlite3_step(stmt) == SQLITE_ROW) {
+        sqlite3_int64 gid = sqlite3_column_int64(stmt, 0);
+        const char *gname = (const char *)sqlite3_column_text(stmt, 1);
+        sqlite3_int64 tid = sqlite3_column_int64(stmt, 2);
+        const char *tname = (const char *)sqlite3_column_text(stmt, 3);
+
+        char esc_gname[512] = {0};
+        char esc_tname[512] = {0};
+        admin___html_escape(esc_gname, sizeof(esc_gname), gname ? gname : "");
+        admin___html_escape(esc_tname, sizeof(esc_tname), tname ? tname : "");
+
+        int written = snprintf(
+            out_html + pos,
+            out_cap - pos,
+            "<tr>"
+            "<td>#%lld — %s</td>"
+            "<td>#%lld — %s</td>"
+            "<td>"
+            "<form method=\"POST\" action=\"/admin/game-tag/delete\" style=\"margin:0;\">"
+            "<input type=\"hidden\" name=\"game_id\" value=\"%lld\">"
+            "<input type=\"hidden\" name=\"tag_id\" value=\"%lld\">"
+            "<button class=\"danger\" type=\"submit\" "
+            "onclick=\"return confirm('Remove tag #%lld from game #%lld?');\">Delete</button>"
+            "</form>"
+            "</td>"
+            "</tr>",
+            (long long)gid, esc_gname,
+            (long long)tid, esc_tname,
+            (long long)gid, (long long)tid,
+            (long long)tid, (long long)gid);
+
+        if (written < 0 || (size_t)written >= out_cap - pos) {
+            out_html[pos] = '\0';
+            break;
+        }
+        pos += (size_t)written;
+        row_count++;
+    }
+
+    sqlite3_reset(stmt);
+    pthread_mutex_unlock(&db->lock);
+
+    if (row_count == 0) {
+        snprintf(out_html, out_cap,
+                 "<tr><td colspan=\"3\" class=\"hint\">No game-tag associations found.</td></tr>");
+    }
+}
+
+/* -------------------------------------------------------------------------- */
+/* Template Loader & Renderer                                                 */
+/* -------------------------------------------------------------------------- */
+
+#define ADMIN_WEB_DIR "./web"
+
+typedef struct {
+    const char *key;   /* e.g. "{{GAME_NAME}}" */
+    size_t key_len;
+    const char *val;
+    size_t val_len;
+} admin_tpl_var_t;
+
+#define TPL_VAR(k, v) { (k), sizeof(k) - 1, (v) ? (v) : "", (v) ? strlen(v) : 0 }
+
+/* Reads an entire file into a heap-allocated NUL-terminated buffer. Caller frees. */
+static char *admin___read_file(const char *path, size_t *out_len) {
+    FILE *f = fopen(path, "rb");
+    if (!f) return NULL;
+
+    if (fseek(f, 0, SEEK_END) != 0) {
+        fclose(f);
+        return NULL;
+    }
+    long sz = ftell(f);
+    if (sz < 0) {
+        fclose(f);
+        return NULL;
+    }
+    rewind(f);
+
+    char *buf = malloc((size_t)sz + 1);
+    if (!buf) {
+        fclose(f);
+        return NULL;
+    }
+
+    size_t nread = fread(buf, 1, (size_t)sz, f);
+    fclose(f);
+    buf[nread] = '\0';
+    if (out_len) *out_len = nread;
+    return buf;
+}
+
+/* Renders `tpl` by substituting `vars[0..var_count-1]` into a dynamic `fio_str_info_s` */
+static fio_str_info_s admin___render_template(const char *tpl,
+                                              size_t tpl_len,
+                                              const admin_tpl_var_t *vars,
+                                              size_t var_count) {
+    fio_str_info_s out = {0};
+    const char *p = tpl;
+    const char *end = tpl + tpl_len;
+
+    while (p < end) {
+        const char *open = memmem(p, (size_t)(end - p), "{{", 2);
+        if (!open) {
+            fio_string_write(&out, FIO_STRING_REALLOC, p, (size_t)(end - p));
+            break;
+        }
+
+        if (open > p) {
+            fio_string_write(&out, FIO_STRING_REALLOC, p, (size_t)(open - p));
+        }
+
+        const char *close = memmem(open + 2, (size_t)(end - (open + 2)), "}}", 2);
+        if (!close) {
+            fio_string_write(&out, FIO_STRING_REALLOC, open, (size_t)(end - open));
+            break;
+        }
+
+        size_t token_len = (size_t)((close + 2) - open);
+        bool matched = false;
+        for (size_t i = 0; i < var_count; i++) {
+            if (vars[i].key_len == token_len &&
+                memcmp(open, vars[i].key, token_len) == 0) {
+                if (vars[i].val_len > 0) {
+                    fio_string_write(&out, FIO_STRING_REALLOC, vars[i].val, vars[i].val_len);
+                }
+                matched = true;
+                break;
+            }
+        }
+
+        if (!matched) {
+            fio_string_write(&out, FIO_STRING_REALLOC, open, token_len);
+        }
+        p = close + 2;
+    }
+
+    return out;
+}
+
+static void admin___send_template_file(fio_http_s *h,
+                                       int status,
+                                       const char *filepath,
+                                       const admin_tpl_var_t *vars,
+                                       size_t var_count) {
+    size_t tpl_len = 0;
+    char *tpl = admin___read_file(filepath, &tpl_len);
+    if (!tpl) {
+        fprintf(stderr, "Failed to read template: %s\n", filepath);
+        fio_http_send_error_response(h, 500);
+        return;
+    }
+
+    fio_str_info_s rendered = admin___render_template(tpl, tpl_len, vars, var_count);
+    free(tpl);
+
+    if (!rendered.buf) {
+        fio_http_send_error_response(h, 500);
+        return;
+    }
+
+    admin___send_html(h, status, rendered.buf, rendered.len);
+    FIO_MEM_FREE(rendered.buf, rendered.len + 1);
+}
+
+void admin_handle_admin_css(fio_http_s *h) {
+    size_t css_len = 0;
+    char *css = admin___read_file(ADMIN_WEB_DIR "/admin.css", &css_len);
+    if (!css) {
+        fio_http_send_error_response(h, 404);
+        return;
+    }
+
+    fio_http_status_set(h, 200);
+    fio_http_response_header_set(h,
+                                 FIO_STR_INFO2("content-type", 12),
+                                 FIO_STR_INFO2("text/css; charset=utf-8", 23));
+    fio_http_response_header_set(h,
+                                 FIO_STR_INFO2("cache-control", 13),
+                                 FIO_STR_INFO2("public, max-age=300", 19));
+    fio_http_write(h, .buf = css, .len = css_len, .copy = 1);
+    free(css);
+}
+
 /* -------------------------------------------------------------------------- */
 /* HTML Views                                                                 */
 /* -------------------------------------------------------------------------- */
 
 typedef struct {
-    const char *warning;     /* Error banner text (NULL if none) */
-    const char *success;     /* Success banner text (NULL if none) */
-    const char *id_str;      /* Empty when creating; numeric ID string when updating */
-    const char *name;        /* Sticky input value */
-    const char *description; /* Sticky input value */
-    const char *time_str;    /* Sticky input value */
-    const char *download;    /* Sticky input value */
+    const char *warning;
+    const char *success;
+    const char *id_str;
+    const char *name;
+    const char *description;
+    const char *time_str;
+    const char *download;
+
+    const char *tag_warning;
+    const char *tag_success;
+    const char *tag_id_str;
+    const char *tag_name;
+
+    const char *gt_warning;
+    const char *gt_success;
+    const char *gt_game_id_str;
+    const char *gt_tag_id_str;
 } admin_dashboard_view_t;
 
 static void admin___render_login(fio_http_s *h, int status, const char *error_msg) {
-    char html[2048];
-    const char *err_block = error_msg ? error_msg : "";
-    int len = snprintf(
-        html, sizeof(html),
-        "<!DOCTYPE html>"
-        "<html lang=\"en\"><head><meta charset=\"utf-8\">"
-        "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
-        "<title>Admin Login</title>"
-        "<style>"
-        "body{font-family:system-ui,sans-serif;max-width:380px;margin:10vh auto;padding:0 1rem;}"
-        "form{display:flex;flex-direction:column;gap:.75rem;}"
-        "input,button{padding:.6rem;font-size:1rem;}"
-        ".err{color:#b00020;font-size:.9rem;}"
-        "</style></head><body>"
-        "<h1>Admin Login</h1>"
-        "%s"
-        "<form method=\"POST\" action=\"/admin/login\">"
-        "<label for=\"pw\">Password</label>"
-        "<input id=\"pw\" name=\"password\" type=\"password\" required autofocus>"
-        "<button type=\"submit\">Sign in</button>"
-        "</form></body></html>",
-        err_block);
-    admin___send_html(h, status, html, (size_t)len);
+    const admin_tpl_var_t vars[] = {
+        TPL_VAR("{{ERROR_BLOCK}}", error_msg),
+    };
+    admin___send_template_file(h, status, ADMIN_WEB_DIR "/admin_login.html",
+                               vars, sizeof(vars) / sizeof(vars[0]));
+}
+
+static void admin___format_banner(char *dst, size_t dst_cap, const char *esc_warn, const char *esc_ok) {
+    if (!dst || dst_cap == 0) return;
+    dst[0] = '\0';
+    if (esc_warn && esc_warn[0]) {
+        snprintf(dst, dst_cap,
+                 "<div class=\"alert warn\" role=\"alert\"><strong>Warning:</strong> %s</div>",
+                 esc_warn);
+    } else if (esc_ok && esc_ok[0]) {
+        snprintf(dst, dst_cap,
+                 "<div class=\"alert ok\" role=\"status\">%s</div>",
+                 esc_ok);
+    }
 }
 
 static void admin___render_dashboard(fio_http_s *h,
                                      database_t *db,
                                      int status,
                                      const admin_dashboard_view_t *v) {
-    char esc_warn[512]  = {0};
-    char esc_ok[256]    = {0};
-    char esc_id[32]     = {0};
-    char esc_name[512]  = {0};
-    char esc_desc[2048] = {0};
-    char esc_time[64]   = {0};
-    char esc_dl[1024]   = {0};
+    char esc_warn[512]     = {0};
+    char esc_ok[256]       = {0};
+    char esc_id[32]        = {0};
+    char esc_name[512]     = {0};
+    char esc_desc[2048]    = {0};
+    char esc_time[64]      = {0};
+    char esc_dl[1024]      = {0};
 
-    sqlite3_int64 selected_id = 0;
+    char esc_tag_warn[512] = {0};
+    char esc_tag_ok[256]   = {0};
+    char esc_tag_id[32]    = {0};
+    char esc_tag_name[512] = {0};
+
+    char esc_gt_warn[512]  = {0};
+    char esc_gt_ok[256]    = {0};
+
+    sqlite3_int64 selected_game_id    = 0;
+    sqlite3_int64 selected_tag_id     = 0;
+    sqlite3_int64 selected_gt_game_id = 0;
+    sqlite3_int64 selected_gt_tag_id  = 0;
 
     if (v) {
         admin___html_escape(esc_warn, sizeof(esc_warn), v->warning);
@@ -567,171 +1014,156 @@ static void admin___render_dashboard(fio_http_s *h,
         admin___html_escape(esc_time, sizeof(esc_time), v->time_str);
         admin___html_escape(esc_dl,   sizeof(esc_dl),   v->download);
 
+        admin___html_escape(esc_tag_warn, sizeof(esc_tag_warn), v->tag_warning);
+        admin___html_escape(esc_tag_ok,   sizeof(esc_tag_ok),   v->tag_success);
+        admin___html_escape(esc_tag_id,   sizeof(esc_tag_id),   v->tag_id_str);
+        admin___html_escape(esc_tag_name, sizeof(esc_tag_name), v->tag_name);
+
+        admin___html_escape(esc_gt_warn,  sizeof(esc_gt_warn),  v->gt_warning);
+        admin___html_escape(esc_gt_ok,    sizeof(esc_gt_ok),    v->gt_success);
+
         if (v->id_str && v->id_str[0]) {
-            admin___parse_positive_i64(v->id_str, strlen(v->id_str), &selected_id);
+            admin___parse_positive_i64(v->id_str, strlen(v->id_str), &selected_game_id);
+        }
+        if (v->tag_id_str && v->tag_id_str[0]) {
+            admin___parse_positive_i64(v->tag_id_str, strlen(v->tag_id_str), &selected_tag_id);
+        }
+        if (v->gt_game_id_str && v->gt_game_id_str[0]) {
+            admin___parse_positive_i64(v->gt_game_id_str, strlen(v->gt_game_id_str), &selected_gt_game_id);
+        }
+        if (v->gt_tag_id_str && v->gt_tag_id_str[0]) {
+            admin___parse_positive_i64(v->gt_tag_id_str, strlen(v->gt_tag_id_str), &selected_gt_tag_id);
         }
     }
 
-    const bool is_update = (esc_id[0] != '\0');
-    const char *submit_label = is_update ? "Update Game" : "Create Game";
-    const char *reset_link = is_update
+    /* Game section controls */
+    const bool is_game_update = (esc_id[0] != '\0');
+    const char *game_submit_label = is_game_update ? "Update Game" : "Create Game";
+    const char *game_reset_link = is_game_update
         ? "<a class=\"btn-link\" href=\"/admin\">New Game</a>"
         : "";
 
-    char delete_btn_html[256] = {0};
-    if (is_update) {
-        snprintf(delete_btn_html, sizeof(delete_btn_html),
+    char game_delete_btn_html[256] = {0};
+    if (is_game_update) {
+        snprintf(game_delete_btn_html, sizeof(game_delete_btn_html),
                  "<button class=\"danger\" type=\"submit\" formaction=\"/admin/game/delete\" "
                  "formnovalidate onclick=\"return confirm('Delete game #%s?');\">"
                  "Delete Game</button>",
                  esc_id);
     }
 
-    char banner_html[768] = {0};
-    if (esc_warn[0]) {
-        snprintf(banner_html, sizeof(banner_html),
-                 "<div class=\"alert warn\" role=\"alert\"><strong>Warning:</strong> %s</div>",
-                 esc_warn);
-    } else if (esc_ok[0]) {
-        snprintf(banner_html, sizeof(banner_html),
-                 "<div class=\"alert ok\" role=\"status\">%s</div>",
-                 esc_ok);
-    }
+    char game_banner_html[768] = {0};
+    admin___format_banner(game_banner_html, sizeof(game_banner_html), esc_warn, esc_ok);
 
-    char options_html[16384] = {0};
-    admin___build_game_options_html(db, selected_id, options_html, sizeof(options_html));
+    char game_options_html[16384] = {0};
+    admin___build_options_html(db, DATABASE_QUERY_GET_GAMES, DATABASE_QUERY_GET_GAME_NAME,
+                               selected_game_id, game_options_html, sizeof(game_options_html));
 
-    const char *dialog_body = options_html[0]
-        ? "<form method=\"GET\" action=\"/admin\" class=\"modal-form\">"
-          "<label for=\"db-game-select\">Choose a game (ID — Name)</label>"
-          "<select id=\"db-game-select\" name=\"edit\" size=\"8\" required>"
-          "%s"
-          "</select>"
-          "<div class=\"modal-actions\">"
-          "<button type=\"button\" onclick=\"document.getElementById('db-picker').close()\">Cancel</button>"
-          "<button class=\"primary\" type=\"submit\">Load Game</button>"
-          "</div>"
-          "</form>"
-        : "<p class=\"hint\">No games found in the database.</p>"
-          "<div class=\"modal-actions\">"
-          "<button type=\"button\" onclick=\"document.getElementById('db-picker').close()\">Close</button>"
-          "</div>";
-
-    char dialog_inner[17408];
-    if (options_html[0]) {
-        snprintf(dialog_inner, sizeof(dialog_inner), dialog_body, options_html);
+    char game_dialog_inner[17408];
+    if (game_options_html[0]) {
+        snprintf(game_dialog_inner, sizeof(game_dialog_inner),
+                 "<form method=\"GET\" action=\"/admin\" class=\"modal-form\">"
+                 "<label for=\"db-game-select\">Choose a game (ID — Name)</label>"
+                 "<select id=\"db-game-select\" name=\"edit\" size=\"8\" required>%s</select>"
+                 "<div class=\"modal-actions\">"
+                 "<button type=\"button\" onclick=\"document.getElementById('db-picker').close()\">Cancel</button>"
+                 "<button class=\"primary\" type=\"submit\">Load Game</button>"
+                 "</div></form>",
+                 game_options_html);
     } else {
-        snprintf(dialog_inner, sizeof(dialog_inner), "%s", dialog_body);
+        snprintf(game_dialog_inner, sizeof(game_dialog_inner),
+                 "<p class=\"hint\">No games found in the database.</p>"
+                 "<div class=\"modal-actions\">"
+                 "<button type=\"button\" onclick=\"document.getElementById('db-picker').close()\">Close</button>"
+                 "</div>");
     }
 
-    char html[32768];
-    int len = snprintf(
-        html, sizeof(html),
-        "<!DOCTYPE html>"
-        "<html lang=\"en\"><head><meta charset=\"utf-8\">"
-        "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
-        "<title>Admin Dashboard</title>"
-        "<style>"
-        "body{font-family:system-ui,sans-serif;max-width:800px;margin:5vh auto;padding:0 1rem;color:#1a1a1a;}"
-        "header{display:flex;justify-content:space-between;align-items:center;"
-        "border-bottom:1px solid #ddd;padding-bottom:1rem;margin-bottom:2rem;}"
-        "section{border:1px solid #ddd;border-radius:8px;padding:1.5rem;background:#fafafa;}"
-        ".sec-head{display:flex;justify-content:space-between;align-items:center;gap:.75rem;margin-bottom:1rem;}"
-        ".sec-head h2{margin:0;font-size:1.25rem;}"
-        ".sec-tools{display:flex;gap:.5rem;align-items:center;}"
-        ".grid{display:grid;grid-template-columns:1fr 1fr;gap:1rem;}"
-        ".field{display:flex;flex-direction:column;gap:.35rem;}"
-        ".field.full{grid-column:1 / -1;}"
-        "label{font-weight:600;font-size:.9rem;}"
-        "label span.hint,.hint{font-weight:400;color:#666;font-size:.82rem;}"
-        "input,textarea,select{padding:.55rem .65rem;font-size:.95rem;border:1px solid #ccc;border-radius:5px;font-family:inherit;}"
-        "input[readonly]{background:#eaeaea;color:#555;cursor:not-allowed;}"
-        "input:disabled{background:#eaeaea;color:#777;cursor:not-allowed;}"
-        "button,.btn-link{padding:.55rem 1.1rem;font-size:.95rem;cursor:pointer;border-radius:5px;border:1px solid #ccc;background:#fff;text-decoration:none;color:inherit;display:inline-block;}"
-        "button.primary{background:#111;color:#fff;border-color:#111;font-weight:600;}"
-        "button.danger{background:#dc2626;color:#fff;border-color:#b91c1c;font-weight:600;}"
-        "button.danger:hover{background:#b91c1c;}"
-        ".actions{margin-top:1.25rem;display:flex;justify-content:space-between;align-items:center;}"
-        ".alert{padding:.75rem 1rem;border-radius:6px;margin-bottom:1rem;font-size:.92rem;}"
-        ".alert.warn{background:#fff4e5;border:1px solid #f59e0b;color:#7c2d12;}"
-        ".alert.ok{background:#ecfdf5;border:1px solid #10b981;color:#065f46;}"
-        "dialog{border:1px solid #ccc;border-radius:8px;padding:1.25rem;max-width:460px;width:90%%;box-shadow:0 10px 25px rgba(0,0,0,.15);}"
-        "dialog::backdrop{background:rgba(0,0,0,.35);}"
-        "dialog h3{margin-top:0;margin-bottom:.75rem;font-size:1.1rem;}"
-        ".modal-form{display:flex;flex-direction:column;gap:.75rem;}"
-        ".modal-actions{display:flex;justify-content:flex-end;gap:.5rem;margin-top:.5rem;}"
-        "</style></head><body>"
-        "<header><h1>Experience Garden Admin</h1>"
-        "<form method=\"POST\" action=\"/admin/logout\">"
-        "<button type=\"submit\">Log out</button>"
-        "</form></header>"
-        "<main>"
-        "<section aria-labelledby=\"game-heading\">"
-        "<div class=\"sec-head\">"
-        "<h2 id=\"game-heading\">Game</h2>"
-        "<div class=\"sec-tools\">"
-        "%s"
-        "<button type=\"button\" onclick=\"document.getElementById('db-picker').showModal()\">Select from database</button>"
-        "</div>"
-        "</div>"
-        "%s"
-        "<form method=\"POST\" action=\"/admin/game\">"
-        "<input type=\"hidden\" name=\"id\" value=\"%s\">"
-        "<div class=\"grid\">"
-        "<div class=\"field\">"
-        "<label for=\"g-id\">ID <span class=\"hint\">(read-only)</span></label>"
-        "<input id=\"g-id\" type=\"text\" value=\"%s\" placeholder=\"(auto-assigned on create)\" readonly>"
-        "</div>"
-        "<div class=\"field\">"
-        "<label for=\"g-name\">Name *</label>"
-        "<input id=\"g-name\" name=\"name\" type=\"text\" value=\"%s\" required>"
-        "</div>"
-        "<div class=\"field\">"
-        "<label for=\"g-time\">Time <span class=\"hint\">(seconds, optional)</span></label>"
-        "<input id=\"g-time\" name=\"time\" type=\"number\" min=\"0\" step=\"1\" value=\"%s\" placeholder=\"e.g. 300\">"
-        "</div>"
-        "<div class=\"field\">"
-        "<label for=\"g-dl\">Download URL *</label>"
-        "<input id=\"g-dl\" name=\"download\" type=\"text\" value=\"%s\" required placeholder=\"https://...\">"
-        "</div>"
-        "<div class=\"field full\">"
-        "<label for=\"g-desc\">Description <span class=\"hint\">(optional)</span></label>"
-        "<textarea id=\"g-desc\" name=\"description\" rows=\"3\">%s</textarea>"
-        "</div>"
-        "<div class=\"field full\">"
-        "<label for=\"g-img\">Image <span class=\"hint\">(disabled — defaults to NULL)</span></label>"
-        "<input id=\"g-img\" type=\"file\" disabled>"
-        "</div>"
-        "</div>"
-        "<div class=\"actions\">"
-        "<div>%s</div>"
-        "<button class=\"primary\" type=\"submit\">%s</button>"
-        "</div>"
-        "</form>"
-        "</section>"
-        "<dialog id=\"db-picker\" aria-labelledby=\"picker-title\">"
-        "<h3 id=\"picker-title\">Select Game from Database</h3>"
-        "%s"
-        "</dialog>"
-        "</main>"
-        "</body></html>",
-        reset_link,
-        banner_html,
-        esc_id,
-        esc_id,
-        esc_name,
-        esc_time,
-        esc_dl,
-        esc_desc,
-        delete_btn_html,
-        submit_label,
-        dialog_inner);
+    /* Tags section controls */
+    const bool is_tag_update = (esc_tag_id[0] != '\0');
+    const char *tag_submit_label = is_tag_update ? "Update Tag" : "Create Tag";
+    const char *tag_reset_link = is_tag_update
+        ? "<a class=\"btn-link\" href=\"/admin#tags-section\">New Tag</a>"
+        : "";
 
-    if (len < 0 || (size_t)len >= sizeof(html)) {
-        fio_http_send_error_response(h, 500);
-        return;
+    char tag_delete_btn_html[256] = {0};
+    if (is_tag_update) {
+        snprintf(tag_delete_btn_html, sizeof(tag_delete_btn_html),
+                 "<button class=\"danger\" type=\"submit\" formaction=\"/admin/tag/delete\" "
+                 "formnovalidate onclick=\"return confirm('Delete tag #%s?');\">"
+                 "Delete Tag</button>",
+                 esc_tag_id);
     }
-    admin___send_html(h, status, html, (size_t)len);
+
+    char tag_banner_html[768] = {0};
+    admin___format_banner(tag_banner_html, sizeof(tag_banner_html), esc_tag_warn, esc_tag_ok);
+
+    char tag_options_html[16384] = {0};
+    admin___build_options_html(db, DATABASE_QUERY_GET_TAGS, DATABASE_QUERY_GET_TAG_NAME,
+                               selected_tag_id, tag_options_html, sizeof(tag_options_html));
+
+    char tag_dialog_inner[17408];
+    if (tag_options_html[0]) {
+        snprintf(tag_dialog_inner, sizeof(tag_dialog_inner),
+                 "<form method=\"GET\" action=\"/admin#tags-section\" class=\"modal-form\">"
+                 "<label for=\"db-tag-select\">Choose a tag (ID — Name)</label>"
+                 "<select id=\"db-tag-select\" name=\"edit_tag\" size=\"8\" required>%s</select>"
+                 "<div class=\"modal-actions\">"
+                 "<button type=\"button\" onclick=\"document.getElementById('tag-picker').close()\">Cancel</button>"
+                 "<button class=\"primary\" type=\"submit\">Load Tag</button>"
+                 "</div></form>",
+                 tag_options_html);
+    } else {
+        snprintf(tag_dialog_inner, sizeof(tag_dialog_inner),
+                 "<p class=\"hint\">No tags found in the database.</p>"
+                 "<div class=\"modal-actions\">"
+                 "<button type=\"button\" onclick=\"document.getElementById('tag-picker').close()\">Close</button>"
+                 "</div>");
+    }
+
+    /* Game-Tag associations section controls */
+    char gt_banner_html[768] = {0};
+    admin___format_banner(gt_banner_html, sizeof(gt_banner_html), esc_gt_warn, esc_gt_ok);
+
+    char gt_game_options_html[16384] = {0};
+    admin___build_options_html(db, DATABASE_QUERY_GET_GAMES, DATABASE_QUERY_GET_GAME_NAME,
+                               selected_gt_game_id, gt_game_options_html, sizeof(gt_game_options_html));
+
+    char gt_tag_options_html[16384] = {0};
+    admin___build_options_html(db, DATABASE_QUERY_GET_TAGS, DATABASE_QUERY_GET_TAG_NAME,
+                               selected_gt_tag_id, gt_tag_options_html, sizeof(gt_tag_options_html));
+
+    char gt_rows_html[32768] = {0};
+    admin___build_game_tag_list_html(db, gt_rows_html, sizeof(gt_rows_html));
+
+    const admin_tpl_var_t vars[] = {
+        TPL_VAR("{{GAME_RESET_LINK}}",   game_reset_link),
+        TPL_VAR("{{GAME_BANNER}}",       game_banner_html),
+        TPL_VAR("{{GAME_ID}}",           esc_id),
+        TPL_VAR("{{GAME_NAME}}",         esc_name),
+        TPL_VAR("{{GAME_TIME}}",         esc_time),
+        TPL_VAR("{{GAME_DOWNLOAD}}",     esc_dl),
+        TPL_VAR("{{GAME_DESCRIPTION}}",  esc_desc),
+        TPL_VAR("{{GAME_DELETE_BTN}}",   game_delete_btn_html),
+        TPL_VAR("{{GAME_SUBMIT_LABEL}}", game_submit_label),
+
+        TPL_VAR("{{TAG_RESET_LINK}}",    tag_reset_link),
+        TPL_VAR("{{TAG_BANNER}}",        tag_banner_html),
+        TPL_VAR("{{TAG_ID}}",            esc_tag_id),
+        TPL_VAR("{{TAG_NAME}}",          esc_tag_name),
+        TPL_VAR("{{TAG_DELETE_BTN}}",    tag_delete_btn_html),
+        TPL_VAR("{{TAG_SUBMIT_LABEL}}",  tag_submit_label),
+
+        TPL_VAR("{{GT_BANNER}}",         gt_banner_html),
+        TPL_VAR("{{GT_GAME_OPTIONS}}",   gt_game_options_html),
+        TPL_VAR("{{GT_TAG_OPTIONS}}",    gt_tag_options_html),
+        TPL_VAR("{{GT_ROWS}}",           gt_rows_html),
+
+        TPL_VAR("{{GAME_DIALOG_INNER}}", game_dialog_inner),
+        TPL_VAR("{{TAG_DIALOG_INNER}}",  tag_dialog_inner),
+    };
+
+    admin___send_template_file(h, status, ADMIN_WEB_DIR "/admin_dashboard.html",
+                               vars, sizeof(vars) / sizeof(vars[0]));
 }
 
 /* -------------------------------------------------------------------------- */
@@ -744,26 +1176,34 @@ void admin_handle_admin(fio_http_s *h, database_t *db) {
         return;
     }
 
-    char ok_msg[128]    = {0};
-    char warn_msg[128]  = {0};
-    char id_buf[24]     = {0};
-    char name_buf[256]  = {0};
-    char desc_buf[1024] = {0};
-    char time_buf[32]   = {0};
-    char dl_buf[512]    = {0};
+    char ok_msg[128]       = {0};
+    char warn_msg[128]     = {0};
+    char id_buf[24]        = {0};
+    char name_buf[256]     = {0};
+    char desc_buf[1024]    = {0};
+    char time_buf[32]      = {0};
+    char dl_buf[512]       = {0};
+
+    char tag_ok_msg[128]   = {0};
+    char tag_warn_msg[128] = {0};
+    char tag_id_buf[24]    = {0};
+    char tag_name_buf[256] = {0};
+
+    char gt_ok_msg[160]    = {0};
 
     admin_dashboard_view_t view = {0};
-    sqlite3_int64 edit_id = 0;
+    sqlite3_int64 edit_id     = 0;
+    sqlite3_int64 edit_tag_id = 0;
 
     fio_str_info_s qs = fio_http_query(h);
     if (qs.buf && qs.len > 0) {
         FIO_URL_QUERY_EACH(FIO_BUF_INFO2(qs.buf, qs.len), q) {
             if (q.name.len == 7 && memcmp(q.name.buf, "created", 7) == 0 && q.value.len > 0) {
-                char created_id[24] = {0};
-                size_t copy_len = q.value.len < sizeof(created_id) - 1 ? q.value.len : sizeof(created_id) - 1;
-                memcpy(created_id, q.value.buf, copy_len);
-                snprintf(ok_msg, sizeof(ok_msg), "Game created successfully (ID: %s).", created_id);
-                view.success = ok_msg;
+                sqlite3_int64 created_id = 0;
+                if (admin___parse_positive_i64(q.value.buf, q.value.len, &created_id)) {
+                    snprintf(ok_msg, sizeof(ok_msg), "Game created successfully (ID: %lld).", (long long)created_id);
+                    view.success = ok_msg;
+                }
             } else if (q.name.len == 7 && memcmp(q.name.buf, "updated", 7) == 0 && q.value.len > 0) {
                 if (admin___parse_positive_i64(q.value.buf, q.value.len, &edit_id)) {
                     snprintf(ok_msg, sizeof(ok_msg), "Game updated successfully (ID: %lld).", (long long)edit_id);
@@ -777,6 +1217,31 @@ void admin_handle_admin(fio_http_s *h, database_t *db) {
                 }
             } else if (q.name.len == 4 && memcmp(q.name.buf, "edit", 4) == 0 && q.value.len > 0) {
                 admin___parse_positive_i64(q.value.buf, q.value.len, &edit_id);
+            } else if (q.name.len == 11 && memcmp(q.name.buf, "tag_created", 11) == 0 && q.value.len > 0) {
+                sqlite3_int64 created_id = 0;
+                if (admin___parse_positive_i64(q.value.buf, q.value.len, &created_id)) {
+                    snprintf(tag_ok_msg, sizeof(tag_ok_msg), "Tag created successfully (ID: %lld).", (long long)created_id);
+                    view.tag_success = tag_ok_msg;
+                }
+            } else if (q.name.len == 11 && memcmp(q.name.buf, "tag_updated", 11) == 0 && q.value.len > 0) {
+                if (admin___parse_positive_i64(q.value.buf, q.value.len, &edit_tag_id)) {
+                    snprintf(tag_ok_msg, sizeof(tag_ok_msg), "Tag updated successfully (ID: %lld).", (long long)edit_tag_id);
+                    view.tag_success = tag_ok_msg;
+                }
+            } else if (q.name.len == 11 && memcmp(q.name.buf, "tag_deleted", 11) == 0 && q.value.len > 0) {
+                sqlite3_int64 del_id = 0;
+                if (admin___parse_positive_i64(q.value.buf, q.value.len, &del_id)) {
+                    snprintf(tag_ok_msg, sizeof(tag_ok_msg), "Tag deleted successfully (ID: %lld).", (long long)del_id);
+                    view.tag_success = tag_ok_msg;
+                }
+            } else if (q.name.len == 8 && memcmp(q.name.buf, "edit_tag", 8) == 0 && q.value.len > 0) {
+                admin___parse_positive_i64(q.value.buf, q.value.len, &edit_tag_id);
+            } else if (q.name.len == 10 && memcmp(q.name.buf, "gt_created", 10) == 0 && q.value.len > 0) {
+                snprintf(gt_ok_msg, sizeof(gt_ok_msg), "Game-Tag association created.");
+                view.gt_success = gt_ok_msg;
+            } else if (q.name.len == 10 && memcmp(q.name.buf, "gt_deleted", 10) == 0 && q.value.len > 0) {
+                snprintf(gt_ok_msg, sizeof(gt_ok_msg), "Game-Tag association deleted.");
+                view.gt_success = gt_ok_msg;
             }
         }
     }
@@ -796,6 +1261,17 @@ void admin_handle_admin(fio_http_s *h, database_t *db) {
         } else {
             snprintf(warn_msg, sizeof(warn_msg), "Game ID %lld was not found in the database.", (long long)edit_id);
             view.warning = warn_msg;
+        }
+    }
+
+    if (edit_tag_id > 0) {
+        if (admin___load_tag_fields(db, edit_tag_id, tag_name_buf, sizeof(tag_name_buf))) {
+            snprintf(tag_id_buf, sizeof(tag_id_buf), "%lld", (long long)edit_tag_id);
+            view.tag_id_str = tag_id_buf;
+            view.tag_name   = tag_name_buf;
+        } else {
+            snprintf(tag_warn_msg, sizeof(tag_warn_msg), "Tag ID %lld was not found in the database.", (long long)edit_tag_id);
+            view.tag_warning = tag_warn_msg;
         }
     }
 
@@ -977,6 +1453,238 @@ void admin_handle_admin_game_delete(fio_http_s *h, database_t *db) {
     char loc[64];
     int loc_len = snprintf(loc, sizeof(loc), "/admin?deleted=%lld", (long long)target_id);
     admin___redirect(h, loc, (size_t)loc_len);
+}
+
+void admin_handle_admin_tag(fio_http_s *h, database_t *db) {
+    if (!admin___is_authenticated(h)) {
+        admin___redirect(h, "/admin/login", 12);
+        return;
+    }
+
+    fio_str_info_s method = fio_http_method(h);
+    if (method.len != 4 || memcmp(method.buf, "POST", 4) != 0) {
+        fio_http_send_error_response(h, 405);
+        return;
+    }
+
+    char id_buf[24]    = {0};
+    char name_buf[256] = {0};
+
+    fio_str_info_s body = fio_http_body_read(h, 4096);
+    if (body.buf && body.len > 0) {
+        FIO_URL_QUERY_EACH(FIO_BUF_INFO2(body.buf, body.len), q) {
+            if (q.name.len == 2 && memcmp(q.name.buf, "id", 2) == 0) {
+                fio_str_info_s dst = FIO_STR_INFO3(id_buf, 0, sizeof(id_buf) - 1);
+                fio_string_write_url_dec(&dst, NULL, q.value.buf, q.value.len);
+                id_buf[dst.len] = '\0';
+            } else if (q.name.len == 4 && memcmp(q.name.buf, "name", 4) == 0) {
+                fio_str_info_s dst = FIO_STR_INFO3(name_buf, 0, sizeof(name_buf) - 1);
+                fio_string_write_url_dec(&dst, NULL, q.value.buf, q.value.len);
+                name_buf[dst.len] = '\0';
+            }
+        }
+    }
+
+    admin_dashboard_view_t view = {
+        .tag_id_str = id_buf,
+        .tag_name   = name_buf,
+    };
+
+    char err_msg[256] = {0};
+
+    /* Update mode when `id` is present */
+    if (id_buf[0] != '\0') {
+        sqlite3_int64 target_id = 0;
+        if (!admin___parse_positive_i64(id_buf, strlen(id_buf), &target_id)) {
+            view.tag_warning = "Invalid tag ID.";
+            admin___render_dashboard(h, db, 400, &view);
+            return;
+        }
+
+        if (admin___update_tag(db, target_id, name_buf, err_msg, sizeof(err_msg)) != 0) {
+            view.tag_warning = err_msg[0] ? err_msg : "Failed to update tag.";
+            admin___render_dashboard(h, db, 400, &view);
+            return;
+        }
+
+        char loc[80];
+        int loc_len = snprintf(loc, sizeof(loc), "/admin?tag_updated=%lld#tags-section", (long long)target_id);
+        admin___redirect(h, loc, (size_t)loc_len);
+        return;
+    }
+
+    /* Create mode when `id` is empty */
+    sqlite3_int64 new_id = 0;
+    if (admin___create_tag(db, name_buf, &new_id, err_msg, sizeof(err_msg)) != 0) {
+        view.tag_warning = err_msg[0] ? err_msg : "Failed to create tag.";
+        admin___render_dashboard(h, db, 400, &view);
+        return;
+    }
+
+    char loc[80];
+    int loc_len = snprintf(loc, sizeof(loc), "/admin?tag_created=%lld#tags-section", (long long)new_id);
+    admin___redirect(h, loc, (size_t)loc_len);
+}
+
+void admin_handle_admin_tag_delete(fio_http_s *h, database_t *db) {
+    if (!admin___is_authenticated(h)) {
+        admin___redirect(h, "/admin/login", 12);
+        return;
+    }
+
+    fio_str_info_s method = fio_http_method(h);
+    if (method.len != 4 || memcmp(method.buf, "POST", 4) != 0) {
+        fio_http_send_error_response(h, 405);
+        return;
+    }
+
+    char id_buf[24]    = {0};
+    char name_buf[256] = {0};
+
+    fio_str_info_s body = fio_http_body_read(h, 4096);
+    if (body.buf && body.len > 0) {
+        FIO_URL_QUERY_EACH(FIO_BUF_INFO2(body.buf, body.len), q) {
+            if (q.name.len == 2 && memcmp(q.name.buf, "id", 2) == 0) {
+                fio_str_info_s dst = FIO_STR_INFO3(id_buf, 0, sizeof(id_buf) - 1);
+                fio_string_write_url_dec(&dst, NULL, q.value.buf, q.value.len);
+                id_buf[dst.len] = '\0';
+            } else if (q.name.len == 4 && memcmp(q.name.buf, "name", 4) == 0) {
+                fio_str_info_s dst = FIO_STR_INFO3(name_buf, 0, sizeof(name_buf) - 1);
+                fio_string_write_url_dec(&dst, NULL, q.value.buf, q.value.len);
+                name_buf[dst.len] = '\0';
+            }
+        }
+    }
+
+    admin_dashboard_view_t view = {
+        .tag_id_str = id_buf,
+        .tag_name   = name_buf,
+    };
+
+    sqlite3_int64 target_id = 0;
+    if (!admin___parse_positive_i64(id_buf, strlen(id_buf), &target_id)) {
+        view.tag_warning = "Invalid tag ID.";
+        admin___render_dashboard(h, db, 400, &view);
+        return;
+    }
+
+    char err_msg[256] = {0};
+    if (admin___delete_tag(db, target_id, err_msg, sizeof(err_msg)) != 0) {
+        view.tag_warning = err_msg[0] ? err_msg : "Failed to delete tag.";
+        admin___render_dashboard(h, db, 400, &view);
+        return;
+    }
+
+    char loc[80];
+    int loc_len = snprintf(loc, sizeof(loc), "/admin?tag_deleted=%lld#tags-section", (long long)target_id);
+    admin___redirect(h, loc, (size_t)loc_len);
+}
+
+void admin_handle_admin_game_tag(fio_http_s *h, database_t *db) {
+    if (!admin___is_authenticated(h)) {
+        admin___redirect(h, "/admin/login", 12);
+        return;
+    }
+
+    fio_str_info_s method = fio_http_method(h);
+    if (method.len != 4 || memcmp(method.buf, "POST", 4) != 0) {
+        fio_http_send_error_response(h, 405);
+        return;
+    }
+
+    char game_id_buf[24] = {0};
+    char tag_id_buf[24]  = {0};
+
+    fio_str_info_s body = fio_http_body_read(h, 4096);
+    if (body.buf && body.len > 0) {
+        FIO_URL_QUERY_EACH(FIO_BUF_INFO2(body.buf, body.len), q) {
+            if (q.name.len == 7 && memcmp(q.name.buf, "game_id", 7) == 0) {
+                fio_str_info_s dst = FIO_STR_INFO3(game_id_buf, 0, sizeof(game_id_buf) - 1);
+                fio_string_write_url_dec(&dst, NULL, q.value.buf, q.value.len);
+                game_id_buf[dst.len] = '\0';
+            } else if (q.name.len == 6 && memcmp(q.name.buf, "tag_id", 6) == 0) {
+                fio_str_info_s dst = FIO_STR_INFO3(tag_id_buf, 0, sizeof(tag_id_buf) - 1);
+                fio_string_write_url_dec(&dst, NULL, q.value.buf, q.value.len);
+                tag_id_buf[dst.len] = '\0';
+            }
+        }
+    }
+
+    admin_dashboard_view_t view = {
+        .gt_game_id_str = game_id_buf,
+        .gt_tag_id_str  = tag_id_buf,
+    };
+
+    sqlite3_int64 game_id = 0;
+    sqlite3_int64 tag_id  = 0;
+    if (!admin___parse_positive_i64(game_id_buf, strlen(game_id_buf), &game_id) ||
+        !admin___parse_positive_i64(tag_id_buf, strlen(tag_id_buf), &tag_id)) {
+        view.gt_warning = "Please select both a valid Game and Tag.";
+        admin___render_dashboard(h, db, 400, &view);
+        return;
+    }
+
+    char err_msg[256] = {0};
+    if (admin___create_game_tag(db, game_id, tag_id, err_msg, sizeof(err_msg)) != 0) {
+        view.gt_warning = err_msg[0] ? err_msg : "Failed to create association.";
+        admin___render_dashboard(h, db, 400, &view);
+        return;
+    }
+
+    const char loc[] = "/admin?gt_created=1#game-tags-section";
+    admin___redirect(h, loc, sizeof(loc) - 1);
+}
+
+void admin_handle_admin_game_tag_delete(fio_http_s *h, database_t *db) {
+    if (!admin___is_authenticated(h)) {
+        admin___redirect(h, "/admin/login", 12);
+        return;
+    }
+
+    fio_str_info_s method = fio_http_method(h);
+    if (method.len != 4 || memcmp(method.buf, "POST", 4) != 0) {
+        fio_http_send_error_response(h, 405);
+        return;
+    }
+
+    char game_id_buf[24] = {0};
+    char tag_id_buf[24]  = {0};
+
+    fio_str_info_s body = fio_http_body_read(h, 4096);
+    if (body.buf && body.len > 0) {
+        FIO_URL_QUERY_EACH(FIO_BUF_INFO2(body.buf, body.len), q) {
+            if (q.name.len == 7 && memcmp(q.name.buf, "game_id", 7) == 0) {
+                fio_str_info_s dst = FIO_STR_INFO3(game_id_buf, 0, sizeof(game_id_buf) - 1);
+                fio_string_write_url_dec(&dst, NULL, q.value.buf, q.value.len);
+                game_id_buf[dst.len] = '\0';
+            } else if (q.name.len == 6 && memcmp(q.name.buf, "tag_id", 6) == 0) {
+                fio_str_info_s dst = FIO_STR_INFO3(tag_id_buf, 0, sizeof(tag_id_buf) - 1);
+                fio_string_write_url_dec(&dst, NULL, q.value.buf, q.value.len);
+                tag_id_buf[dst.len] = '\0';
+            }
+        }
+    }
+
+    admin_dashboard_view_t view = {0};
+
+    sqlite3_int64 game_id = 0;
+    sqlite3_int64 tag_id  = 0;
+    if (!admin___parse_positive_i64(game_id_buf, strlen(game_id_buf), &game_id) ||
+        !admin___parse_positive_i64(tag_id_buf, strlen(tag_id_buf), &tag_id)) {
+        view.gt_warning = "Invalid Game ID or Tag ID.";
+        admin___render_dashboard(h, db, 400, &view);
+        return;
+    }
+
+    char err_msg[256] = {0};
+    if (admin___delete_game_tag(db, game_id, tag_id, err_msg, sizeof(err_msg)) != 0) {
+        view.gt_warning = err_msg[0] ? err_msg : "Failed to delete association.";
+        admin___render_dashboard(h, db, 400, &view);
+        return;
+    }
+
+    const char loc[] = "/admin?gt_deleted=1#game-tags-section";
+    admin___redirect(h, loc, sizeof(loc) - 1);
 }
 
 void admin_handle_admin_login(fio_http_s *h) {

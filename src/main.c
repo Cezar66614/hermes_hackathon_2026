@@ -390,9 +390,17 @@ static void on_http_request(fio_http_s *h) {
     const char admin_prefix[] = "/admin/";
     const size_t admin_prefix_len = sizeof(admin_prefix) - 1;
 
+
     if (path.len > admin_prefix_len && memcmp(path.buf, admin_prefix, admin_prefix_len) == 0) {
         const char *sub = path.buf + admin_prefix_len;
         const size_t sub_len = path.len - admin_prefix_len;
+
+        const char css_seg[] = "admin.css";
+        const size_t css_len = sizeof(css_seg) - 1;
+        if (sub_len == css_len && memcmp(sub, css_seg, css_len) == 0) {
+            admin_handle_admin_css(h);
+            return;
+        }
 
         const char login_seg[] = "login";
         const size_t login_len = sizeof(login_seg) - 1;
@@ -419,6 +427,34 @@ static void on_http_request(fio_http_s *h) {
         const size_t game_del_len = sizeof(game_del_seg) - 1;
         if (sub_len == game_del_len && memcmp(sub, game_del_seg, game_del_len) == 0) {
             admin_handle_admin_game_delete(h, &db);
+            return;
+        }
+
+        const char tag_seg[] = "tag";
+        const size_t tag_len = sizeof(tag_seg) - 1;
+        if (sub_len == tag_len && memcmp(sub, tag_seg, tag_len) == 0) {
+            admin_handle_admin_tag(h, &db);
+            return;
+        }
+
+        const char tag_del_seg[] = "tag/delete";
+        const size_t tag_del_len = sizeof(tag_del_seg) - 1;
+        if (sub_len == tag_del_len && memcmp(sub, tag_del_seg, tag_del_len) == 0) {
+            admin_handle_admin_tag_delete(h, &db);
+            return;
+        }
+
+        const char gt_seg[] = "game-tag";
+        const size_t gt_len = sizeof(gt_seg) - 1;
+        if (sub_len == gt_len && memcmp(sub, gt_seg, gt_len) == 0) {
+            admin_handle_admin_game_tag(h, &db);
+            return;
+        }
+
+        const char gt_del_seg[] = "game-tag/delete";
+        const size_t gt_del_len = sizeof(gt_del_seg) - 1;
+        if (sub_len == gt_del_len && memcmp(sub, gt_del_seg, gt_del_len) == 0) {
+            admin_handle_admin_game_tag_delete(h, &db);
             return;
         }
 

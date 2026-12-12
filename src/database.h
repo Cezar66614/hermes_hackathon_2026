@@ -13,11 +13,13 @@ enum database_query {
     DATABASE_QUERY_GET_GAMES_MID,
     DATABASE_QUERY_GET_GAMES_LONG,
     DATABASE_QUERY_GET_GAMES_DAILY,
+    DATABASE_QUERY_GET_TAGS,
     DATABASE_QUERY_GET_GAME_NAME,
     DATABASE_QUERY_GET_GAME_ICON,
     DATABASE_QUERY_GET_GAME_DESCRIPTION,
     DATABASE_QUERY_GET_GAME_TIME,
     DATABASE_QUERY_GET_GAME_DOWNLOAD,
+    DATABASE_QUERY_GET_TAG_NAME,
     DATABASE_QUERY_CREATE_GAME,
     DATABASE_QUERY_CREATE_TAG,
     DATABASE_QUERY_UPDATE_GAME_NAME,
@@ -28,6 +30,9 @@ enum database_query {
     DATABASE_QUERY_UPDATE_TAG_NAME,
     DATABASE_QUERY_DELETE_GAME,
     DATABASE_QUERY_DELETE_TAG,
+    DATABASE_QUERY_GET_GAME_TAGS,
+    DATABASE_QUERY_CREATE_GAME_TAG,
+    DATABASE_QUERY_DELETE_GAME_TAG,
     DATABASE_QUERY_COUNT
 };
 
@@ -64,6 +69,10 @@ static const char *database_query_string[DATABASE_QUERY_COUNT] = {
         "JOIN tags t ON gt.tag_id = t.id "
         "WHERE t.name = 'daily';",
 
+    [DATABASE_QUERY_GET_TAGS] =
+        "SELECT t.id "
+        "FROM tags t;",
+
     [DATABASE_QUERY_GET_GAME_NAME] =
         "SELECT name FROM games WHERE id = ?;",
 
@@ -78,6 +87,9 @@ static const char *database_query_string[DATABASE_QUERY_COUNT] = {
 
     [DATABASE_QUERY_GET_GAME_DOWNLOAD] =
         "SELECT download FROM games WHERE id = ?;",
+
+    [DATABASE_QUERY_GET_TAG_NAME] =
+        "SELECT name FROM tags WHERE id = ?;",
 
     /* Bind order: 1=name (TEXT), 2=description (TEXT/NULL), 3=icon (BLOB/NULL), 4=time (INT/NULL), 5=download (TEXT) */
     [DATABASE_QUERY_CREATE_GAME] =
@@ -118,6 +130,22 @@ static const char *database_query_string[DATABASE_QUERY_COUNT] = {
     /* Bind order: 1=tag id (INT64) */
     [DATABASE_QUERY_DELETE_TAG] =
         "DELETE FROM tags WHERE id = ?;",
+
+    [DATABASE_QUERY_GET_GAME_TAGS] =
+        "SELECT gt.game_id, g.name, gt.tag_id, t.name "
+        "FROM game_tag gt "
+        "JOIN games g ON g.id = gt.game_id "
+        "JOIN tags t ON t.id = gt.tag_id "
+        "ORDER BY gt.game_id ASC, gt.tag_id ASC;",
+
+    /* Bind order: 1=game_id (INT64), 2=tag_id (INT64) */
+    [DATABASE_QUERY_CREATE_GAME_TAG] =
+        "INSERT INTO game_tag (game_id, tag_id) "
+        "VALUES (?, ?);",
+
+    /* Bind order: 1=game_id (INT64), 2=tag_id (INT64) */
+    [DATABASE_QUERY_DELETE_GAME_TAG] =
+        "DELETE FROM game_tag WHERE game_id = ? AND tag_id = ?;",
 };
 
 typedef struct {
