@@ -2,6 +2,7 @@ import { useLocalSearchParams, useRouter } from "expo-router";
 import { useEffect, useState } from "react";
 import {
   Image,
+  Platform,
   SafeAreaView,
   StyleSheet,
   Text,
@@ -16,7 +17,7 @@ interface ExploreGameItem {
   id: string;
   name: string;
   description: string;
-  accentColor: string; // Solid color on the left that fades into the game icon on the right
+  accentColor: string; // Solid dark color on the left & bottom curve
   dbLink: string;
   imageUrl: string | null;
 }
@@ -100,12 +101,94 @@ const ALL_GAMES_CATALOG: ExploreGameItem[] = [
   },
 ];
 
+// ============================================================================
+// HIGH-RESOLUTION SIDE + INVERTED BOTTOM-UP CURVED FADE OVERLAY
+// Pulled further to the left so the artwork/icon reveals earlier across the screen
+// ============================================================================
+const HORIZONTAL_STEPS = 64;
+const BOTTOM_CURVE_STEPS = 48;
+
+const HighResCurvedFadeOverlay = ({ color }: { color: string }) => {
+  if (Platform.OS === "web") {
+    return (
+      <>
+        {/* 1. Pulled left: solid strip ends earlier (6%) and fades out by 78% */}
+        <View
+          style={[
+            styles.fullOverlay,
+            {
+              // @ts-ignore - web-only CSS property
+              backgroundImage: `linear-gradient(to right, ${color} 0%, ${color} 6%, transparent 78%)`,
+            },
+          ]}
+        />
+        {/* 2. Inverted curve pulled left (centered at 84% X) */}
+        <View
+          style={[
+            styles.fullOverlay,
+            {
+              // @ts-ignore - web-only CSS property
+              backgroundImage: `radial-gradient(125% 74% at 84% 24%, transparent 0%, transparent 46%, ${color} 84%, ${color} 100%)`,
+            },
+          ]}
+        />
+      </>
+    );
+  }
+
+  return (
+    <>
+      {/* 1. Native horizontal fade pulled left (higher power curve drops opacity earlier) */}
+      <View style={styles.nativeFadeRow}>
+        {Array.from({ length: HORIZONTAL_STEPS }).map((_, index) => {
+          const progress = index / (HORIZONTAL_STEPS - 1);
+          const opacity = Math.pow(1 - progress, 2.3);
+
+          return (
+            <View
+              key={`h-${index}`}
+              style={{
+                flex: 1,
+                height: "100%",
+                backgroundColor: color,
+                opacity,
+              }}
+            />
+          );
+        })}
+      </View>
+
+      {/* 2. Native inverted curve pulled left */}
+      <View style={styles.nativeBottomCurveWrapper}>
+        {Array.from({ length: BOTTOM_CURVE_STEPS }).map((_, index) => {
+          const progress = index / (BOTTOM_CURVE_STEPS - 1);
+          const opacity = Math.pow(progress, 1.45);
+          const dynamicWidth = `${Math.round(35 + progress * 65)}%`;
+
+          return (
+            <View
+              key={`b-${index}`}
+              style={{
+                flex: 1,
+                width: dynamicWidth as any,
+                alignSelf: "flex-start",
+                backgroundColor: color,
+                opacity,
+                borderTopRightRadius: 140,
+              }}
+            />
+          );
+        })}
+      </View>
+    </>
+  );
+};
+
 export default function Explore() {
   const router = useRouter();
   const { gameId } = useLocalSearchParams<{ gameId?: string }>();
   const [currentIndex, setCurrentIndex] = useState<number>(0);
 
-  // Jump to the specific game if opened by tapping a card on index.tsx
   useEffect(() => {
     if (gameId) {
       const idx = ALL_GAMES_CATALOG.findIndex((g) => g.id === gameId);
@@ -148,7 +231,7 @@ export default function Explore() {
       style={[styles.container, { backgroundColor: currentGame.accentColor }]}
     >
       {/* ====================================================================
-          BACKGROUND RIGHT-SIDE GAME ICON + SOLID-COLOR-TO-ICON FADE
+          RIGHT-SIDE FULL-HEIGHT GAME ICON + INVERTED CURVED FADE (Pulled Left)
           ==================================================================== */}
       <View style={styles.rightArtWrapper} pointerEvents="none">
         {currentGame.imageUrl ? (
@@ -157,68 +240,12 @@ export default function Explore() {
             style={styles.gameIconImage}
           />
         ) : (
-          /* Placeholder box for the game icon on the right edge */
           <View style={styles.placeholderIconBox}>
             <Text style={styles.placeholderIconText}>game icon</Text>
           </View>
         )}
 
-        {/* Stepped horizontal opacity bands creating a smooth solid color -> icon fade */}
-        <View
-          style={[
-            styles.fadeBand,
-            {
-              left: "0%",
-              width: "24%",
-              backgroundColor: currentGame.accentColor,
-              opacity: 1,
-            },
-          ]}
-        />
-        <View
-          style={[
-            styles.fadeBand,
-            {
-              left: "24%",
-              width: "16%",
-              backgroundColor: currentGame.accentColor,
-              opacity: 0.85,
-            },
-          ]}
-        />
-        <View
-          style={[
-            styles.fadeBand,
-            {
-              left: "40%",
-              width: "16%",
-              backgroundColor: currentGame.accentColor,
-              opacity: 0.6,
-            },
-          ]}
-        />
-        <View
-          style={[
-            styles.fadeBand,
-            {
-              left: "56%",
-              width: "16%",
-              backgroundColor: currentGame.accentColor,
-              opacity: 0.32,
-            },
-          ]}
-        />
-        <View
-          style={[
-            styles.fadeBand,
-            {
-              left: "72%",
-              width: "28%",
-              backgroundColor: currentGame.accentColor,
-              opacity: 0.1,
-            },
-          ]}
-        />
+        <HighResCurvedFadeOverlay color={currentGame.accentColor} />
       </View>
 
       {/* ====================================================================
@@ -283,15 +310,13 @@ const styles = StyleSheet.create({
     flex: 1,
     paddingTop: 24,
   },
-  // Right-side Icon & Fade Styles
+  // Right-side Full-Height Icon & Fade Styles (widened from 75% to 84% to pull left)
   rightArtWrapper: {
     position: "absolute",
     top: 0,
     bottom: 0,
     right: 0,
-    width: "68%",
-    justifyContent: "center",
-    alignItems: "flex-end",
+    width: "84%",
   },
   gameIconImage: {
     width: "100%",
@@ -299,11 +324,9 @@ const styles = StyleSheet.create({
     resizeMode: "cover",
   },
   placeholderIconBox: {
-    width: "88%",
-    height: "62%",
+    width: "100%",
+    height: "100%",
     backgroundColor: "#4A5260",
-    borderTopLeftRadius: 28,
-    borderBottomLeftRadius: 28,
     justifyContent: "center",
     alignItems: "center",
   },
@@ -313,10 +336,28 @@ const styles = StyleSheet.create({
     fontWeight: "600",
     transform: [{ rotate: "-90deg" }],
   },
-  fadeBand: {
+  fullOverlay: {
     position: "absolute",
     top: 0,
     bottom: 0,
+    left: 0,
+    right: 0,
+  },
+  nativeFadeRow: {
+    position: "absolute",
+    top: 0,
+    bottom: 0,
+    left: 0,
+    right: 0,
+    flexDirection: "row",
+  },
+  nativeBottomCurveWrapper: {
+    position: "absolute",
+    bottom: 0,
+    left: 0,
+    right: 0,
+    height: "36%",
+    flexDirection: "column",
   },
   // Top Back Button Styles
   topBar: {
