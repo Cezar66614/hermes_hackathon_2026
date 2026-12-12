@@ -1,3 +1,4 @@
+import { useRouter } from "expo-router";
 import { useState } from "react";
 import {
   FlatList,
@@ -13,15 +14,14 @@ import {
 } from "react-native";
 
 // ============================================================================
-// 0. DATA TYPE DEFINITIONS (Required by TypeScript)
-// MODIFY HERE: Add extra fields (like genre, rating, etc.) when connecting your DB
+// 0. DATA TYPE DEFINITIONS
 // ============================================================================
 type DurationOption = "All games" | "10 mins" | "5 mins" | "3 mins";
 
 interface GameItem {
   id: string;
   name: string;
-  duration: Exclude<DurationOption, "All games">; // Used by the bottom Play filter
+  duration: Exclude<DurationOption, "All games">;
   dbLink: string;
   imageUrl: string | null;
 }
@@ -35,17 +35,14 @@ const DURATION_OPTIONS: DurationOption[] = [
 
 // ============================================================================
 // 1. MOCK DATABASE DATA
-// MODIFY HERE: Replace these arrays with data fetched from your future database
-// (e.g., Firebase, Supabase, or a REST API using useEffect).
+// MODIFY HERE: Replace with your database fetch
 // ============================================================================
 const MOCK_GAMES_OF_THE_DAY: GameItem[] = [
   {
     id: "gotd-1",
     name: "Cyber Drift",
     duration: "5 mins",
-    // Mock database link / route for when a user taps the card
     dbLink: "https://api.yourdatabase.com/games/cyber-drift",
-    // Leave imageUrl as null to show the gray placeholder box, or add an image URL
     imageUrl: null,
   },
   {
@@ -102,9 +99,6 @@ const MOCK_HISTORY_GAMES: GameItem[] = [
   },
 ];
 
-// ============================================================================
-// CUSTOM PURE-RN ICONS (Zero external icon libraries required)
-// ============================================================================
 const MagnifyingGlassIcon = () => (
   <View style={styles.iconContainer}>
     <View style={styles.iconLens} />
@@ -112,7 +106,6 @@ const MagnifyingGlassIcon = () => (
   </View>
 );
 
-// Solid block arrow matching your Play button wireframe (points up when closed, down when open)
 const BlockArrowIcon = ({ pointDown }: { pointDown: boolean }) => (
   <View
     style={[
@@ -126,36 +119,33 @@ const BlockArrowIcon = ({ pointDown }: { pointDown: boolean }) => (
 );
 
 export default function Index() {
-  // Search bar state
+  const router = useRouter();
   const [searchQuery, setSearchQuery] = useState<string>("");
-
-  // Bottom Play drop-up menu states
   const [isMenuOpen, setIsMenuOpen] = useState<boolean>(false);
   const [selectedDuration, setSelectedDuration] =
     useState<DurationOption>("All games");
 
   // ============================================================================
-  // 2. DATABASE & NAVIGATION HANDLERS
-  // MODIFY HERE: Connect your database fetch or screen navigation logic here.
+  // 2. NAVIGATION & FILTER HANDLERS
   // ============================================================================
   const handleCardPress = (game: GameItem) => {
-    console.log("Selected Game:", game.name);
-    console.log("Duration:", game.duration);
-    console.log("Future Database Endpoint:", game.dbLink);
-
-    // TODO: When your database & details page are ready, navigate like this:
-    // router.push({ pathname: "/game-details", params: { id: game.id, url: game.dbLink } });
+    // Opens explore.tsx starting at the tapped game
+    router.push({
+      pathname: "/explore",
+      params: { gameId: game.id },
+    });
   };
 
   const handleSelectDuration = (option: DurationOption) => {
     setSelectedDuration(option);
     setIsMenuOpen(false);
-    console.log("Selected Play Filter:", option);
 
-    // TODO: If filtering from your database instead of locally, trigger your query here.
+    // Navigates to explore.tsx when "All games" is pressed
+    if (option === "All games") {
+      router.push("/explore");
+    }
   };
 
-  // Filters the mock lists by BOTH search text and the selected Play duration
   const filterGames = (list: GameItem[]): GameItem[] => {
     return list.filter((item) => {
       const matchesSearch =
@@ -169,9 +159,6 @@ export default function Index() {
     });
   };
 
-  // ============================================================================
-  // 3. REUSABLE CARD COMPONENT (Bigger dark gray box + Name underneath)
-  // ============================================================================
   const renderGameCard: ListRenderItem<GameItem> = ({ item }) => (
     <TouchableOpacity
       style={styles.cardContainer}
@@ -179,14 +166,10 @@ export default function Index() {
       onPress={() => handleCardPress(item)}
     >
       <View style={styles.gameBox}>
-        {/* MODIFY HERE: Once your database provides real cover art URLs, 
-            this Image component will automatically render inside the box */}
         {item.imageUrl ? (
           <Image source={{ uri: item.imageUrl }} style={styles.gameImage} />
         ) : null}
       </View>
-
-      {/* Game title underneath the box */}
       <Text style={styles.gameName} numberOfLines={1}>
         {item.name}
       </Text>
@@ -195,9 +178,7 @@ export default function Index() {
 
   return (
     <SafeAreaView style={styles.container}>
-      {/* ====================================================================
-          TOP SEARCH BAR
-          ==================================================================== */}
+      {/* TOP SEARCH BAR */}
       <View style={styles.searchSection}>
         <MagnifyingGlassIcon />
         <View style={styles.searchInputWrapper}>
@@ -212,12 +193,9 @@ export default function Index() {
         </View>
       </View>
 
-      {/* ====================================================================
-          SECTION 1: GAMES OF THE DAY (Horizontal Play Store-style scroll)
-          ==================================================================== */}
+      {/* SECTION 1: GAMES OF THE DAY */}
       <View style={styles.sectionContainer}>
         <Text style={styles.sectionTitle}>Games of the day</Text>
-
         <FlatList
           data={filterGames(MOCK_GAMES_OF_THE_DAY)}
           renderItem={renderGameCard}
@@ -226,16 +204,13 @@ export default function Index() {
           showsHorizontalScrollIndicator={false}
           contentContainerStyle={styles.carouselContent}
           decelerationRate="fast"
-          snapToInterval={180} // Card width (162) + gap (18)
+          snapToInterval={180}
         />
       </View>
 
-      {/* ====================================================================
-          SECTION 2: HISTORY (Horizontal Play Store-style scroll)
-          ==================================================================== */}
+      {/* SECTION 2: HISTORY */}
       <View style={styles.sectionContainer}>
         <Text style={styles.sectionTitle}>History</Text>
-
         <FlatList
           data={filterGames(MOCK_HISTORY_GAMES)}
           renderItem={renderGameCard}
@@ -244,11 +219,10 @@ export default function Index() {
           showsHorizontalScrollIndicator={false}
           contentContainerStyle={styles.carouselContent}
           decelerationRate="fast"
-          snapToInterval={180} // Card width (162) + gap (18)
+          snapToInterval={180}
         />
       </View>
 
-      {/* Invisible backdrop so tapping outside closes the menu when open */}
       {isMenuOpen && (
         <Pressable
           style={styles.menuBackdrop}
@@ -256,11 +230,8 @@ export default function Index() {
         />
       )}
 
-      {/* ====================================================================
-          BOTTOM PLAY BUTTON + UPWARD DROPDOWN MENU
-          ==================================================================== */}
+      {/* BOTTOM PLAY BUTTON + UPWARD DROPDOWN MENU */}
       <View style={styles.bottomPlayWrapper}>
-        {/* Menu opens ABOVE the Play button */}
         {isMenuOpen && (
           <View style={styles.dropdownMenu}>
             {DURATION_OPTIONS.map((option, index) => {
@@ -292,7 +263,6 @@ export default function Index() {
           </View>
         )}
 
-        {/* Main Rounded Pill "Play" Button */}
         <TouchableOpacity
           style={styles.playButton}
           activeOpacity={0.85}
@@ -305,7 +275,6 @@ export default function Index() {
             )}
           </View>
 
-          {/* Arrow points UP when closed, flips DOWN when menu is open */}
           <View style={styles.playArrowSlot}>
             <BlockArrowIcon pointDown={isMenuOpen} />
           </View>
@@ -315,17 +284,12 @@ export default function Index() {
   );
 }
 
-// ============================================================================
-// 4. STYLES
-// MODIFY HERE: Tweak sizes, colors, spacing, and fonts to match your theme.
-// ============================================================================
 const styles = StyleSheet.create({
   container: {
     flex: 1,
     backgroundColor: "#FFFFFF",
     paddingTop: 26,
   },
-  // Custom Magnifying Glass Styles
   iconContainer: {
     width: 32,
     height: 34,
@@ -353,13 +317,11 @@ const styles = StyleSheet.create({
     left: 6,
     transform: [{ rotate: "38deg" }],
   },
-  // Search Bar Styles
   searchSection: {
     flexDirection: "row",
     alignItems: "center",
     paddingHorizontal: 26,
-    marginTop: 30,
-    marginBottom: 64,
+    marginBottom: 26,
   },
   searchInputWrapper: {
     flex: 1,
@@ -373,7 +335,6 @@ const styles = StyleSheet.create({
     color: "#111111",
     paddingVertical: 2,
   },
-  // Section & Carousel Styles
   sectionContainer: {
     marginBottom: 24,
   },
@@ -388,15 +349,14 @@ const styles = StyleSheet.create({
     paddingLeft: 26,
     paddingRight: 10,
   },
-  // Bigger Card Styles
   cardContainer: {
-    width: 162, // Increased from 148 so boxes are larger while still peeking the 3rd card
+    width: 162,
     marginRight: 18,
     alignItems: "center",
   },
   gameBox: {
     width: 162,
-    height: 174, // Increased from 158
+    height: 174,
     backgroundColor: "#545454",
     borderRadius: 16,
     overflow: "hidden",
@@ -412,7 +372,6 @@ const styles = StyleSheet.create({
     color: "#111111",
     textAlign: "center",
   },
-  // Backdrop & Bottom Play Button + Drop-up Menu Styles
   menuBackdrop: {
     position: "absolute",
     top: 0,
@@ -430,7 +389,7 @@ const styles = StyleSheet.create({
   },
   dropdownMenu: {
     position: "absolute",
-    bottom: 98, // Anchors directly above the Play button
+    bottom: 98,
     left: 24,
     right: 24,
     backgroundColor: "#D8DDE2",
@@ -465,7 +424,7 @@ const styles = StyleSheet.create({
   },
   playButton: {
     height: 66,
-    backgroundColor: "#C5CBD1", // Matches the light cool-gray pill in your sketch
+    backgroundColor: "#C5CBD1",
     borderRadius: 30,
     flexDirection: "row",
     alignItems: "center",
@@ -490,7 +449,6 @@ const styles = StyleSheet.create({
     position: "absolute",
     right: 26,
   },
-  // Solid Block Arrow Styles
   arrowContainer: {
     width: 24,
     height: 24,
