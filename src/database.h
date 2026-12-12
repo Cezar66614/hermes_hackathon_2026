@@ -18,6 +18,16 @@ enum database_query {
     DATABASE_QUERY_GET_GAME_DESCRIPTION,
     DATABASE_QUERY_GET_GAME_TIME,
     DATABASE_QUERY_GET_GAME_DOWNLOAD,
+    DATABASE_QUERY_CREATE_GAME,
+    DATABASE_QUERY_CREATE_TAG,
+    DATABASE_QUERY_UPDATE_GAME_NAME,
+    DATABASE_QUERY_UPDATE_GAME_DESCRIPTION,
+    DATABASE_QUERY_UPDATE_GAME_ICON,
+    DATABASE_QUERY_UPDATE_GAME_TIME,
+    DATABASE_QUERY_UPDATE_GAME_DOWNLOAD,
+    DATABASE_QUERY_UPDATE_TAG_NAME,
+    DATABASE_QUERY_DELETE_GAME,
+    DATABASE_QUERY_DELETE_TAG,
     DATABASE_QUERY_COUNT
 };
 
@@ -68,6 +78,46 @@ static const char *database_query_string[DATABASE_QUERY_COUNT] = {
 
     [DATABASE_QUERY_GET_GAME_DOWNLOAD] =
         "SELECT download FROM games WHERE id = ?;",
+
+    /* Bind order: 1=name (TEXT), 2=description (TEXT/NULL), 3=icon (BLOB/NULL), 4=time (INT/NULL), 5=download (TEXT) */
+    [DATABASE_QUERY_CREATE_GAME] =
+        "INSERT INTO games (name, description, icon, time, download) "
+        "VALUES (?, ?, ?, ?, ?) "
+        "RETURNING id;",
+
+    /* Bind order: 1=name (TEXT) */
+    [DATABASE_QUERY_CREATE_TAG] =
+        "INSERT INTO tags (name) "
+        "VALUES (?) "
+        "RETURNING id;",
+
+    /* Bind order: 1=new value, 2=game id (INT64) */
+    [DATABASE_QUERY_UPDATE_GAME_NAME] =
+        "UPDATE games SET name = ? WHERE id = ?;",
+
+    [DATABASE_QUERY_UPDATE_GAME_DESCRIPTION] =
+        "UPDATE games SET description = ? WHERE id = ?;",
+
+    [DATABASE_QUERY_UPDATE_GAME_ICON] =
+        "UPDATE games SET icon = ? WHERE id = ?;",
+
+    [DATABASE_QUERY_UPDATE_GAME_TIME] =
+        "UPDATE games SET time = ? WHERE id = ?;",
+
+    [DATABASE_QUERY_UPDATE_GAME_DOWNLOAD] =
+        "UPDATE games SET download = ? WHERE id = ?;",
+
+    /* Bind order: 1=new name (TEXT), 2=tag id (INT64) */
+    [DATABASE_QUERY_UPDATE_TAG_NAME] =
+        "UPDATE tags SET name = ? WHERE id = ?;",
+
+    /* Bind order: 1=game id (INT64) */
+    [DATABASE_QUERY_DELETE_GAME] =
+        "DELETE FROM games WHERE id = ?;",
+
+    /* Bind order: 1=tag id (INT64) */
+    [DATABASE_QUERY_DELETE_TAG] =
+        "DELETE FROM tags WHERE id = ?;",
 };
 
 typedef struct {
@@ -78,6 +128,15 @@ typedef struct {
 
 int database_init(database_t *db, const char *db_path);
 int database_free(database_t *db);
+
+int database_create_game(database_t *db,
+                         const char *name,
+                         const char *description, /* NULL or empty -> SQL NULL */
+                         int64_t time_seconds,    /* < 0 -> SQL NULL */
+                         const char *download,
+                         sqlite3_int64 *out_id,
+                         char *err_buf,
+                         size_t err_buf_len);
 
 
 #ifdef DATABASE_IMPL
@@ -196,6 +255,77 @@ int database_free(database_t *db) {
     pthread_mutex_destroy(&db->lock);
 
     return 0;
+}
+
+int database_create_game(database_t *db,
+                         const char *name,
+                         const char *description,
+                         int64_t time_seconds,
+                         const char *download,
+                         sqlite3_int64 *out_id,
+                         char *err_buf,
+                         size_t err_buf_len) {
+    if (err_buf && err_buf_len > 0) err_buf[0] = '\0';
+    if (!db || !name || !name[0] || !download || !download[0]) {
+        if (err_buf && err_buf_len > 0) {
+            snprintf(err_buf, err_buf_len, "Name and Download URL are required.");
+        }
+        return -1;
+    }
+
+    int result = -1;
+    pthread_mutex_lock(&db->lock);
+
+    sqlite3_stmt *stmt = db->queries[DATABASE_QUERY_CREATE_GAME];
+    sqlite3_reset(stmt);
+    sqlite3_clear_bindings(stmt);
+
+    /* Bind order: 1=name, 2=description, 3=icon (NULL), 4=time, 5=download */
+    sqlite3_bind_text(stmt, 1, name, -1, SQLITE_TRANSIENT);
+
+    if (description && description[0]) {
+        sqlite3_bind_text(stmt, 2, description, -1, SQLITE_TRANSIENT);
+    } else {
+        sqlite3_bind_null(stmt, 2);
+    }
+
+    sqlite3_bind_null(stmt, 3); /* Image/icon disabled -> default NULL */
+
+    if (time_seconds >= 0) {
+        sqlite3_bind_int64(stmt, 4, (sqlite3_int64)time_seconds);
+    } else {
+        sqlite3_bind_null(stmt, 4);
+    }
+
+    sqlite3_bind_text(stmt, 5, download, -1, SQLITE_TRANSIENT);
+
+    const int rc = sqlite3_step(stmt);
+    if (rc == SQLITE_ROW) {
+        if (out_id) *out_id = sqlite3_column_int64(stmt, 0);
+        result = 0;
+    } else {
+        const int ext = sqlite3_extended_errcode(db->handle);
+        if (err_buf && err_buf_len > 0) {
+            if (ext == SQLITE_CONSTRAINT_UNIQUE || ext == SQLITE_CONSTRAINT_PRIMARYKEY) {
+                snprintf(err_buf, err_buf_len,
+                         "Unique constraint failed: a game with that name or download already exists (%s).",
+                         sqlite3_errmsg(db->handle));
+            } else if (ext == SQLITE_CONSTRAINT_NOTNULL) {
+                snprintf(err_buf, err_buf_len,
+                         "Missing required field (%s).",
+                         sqlite3_errmsg(db->handle));
+            } else {
+                snprintf(err_buf, err_buf_len,
+                         "Database error: %s",
+                         sqlite3_errmsg(db->handle));
+            }
+        }
+    }
+
+    sqlite3_reset(stmt);
+    sqlite3_clear_bindings(stmt);
+    pthread_mutex_unlock(&db->lock);
+    return result;
 }
 
 #endif // DATABASE_IMPL

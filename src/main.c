@@ -9,6 +9,8 @@
 
 #define DATABASE_IMPL
 #include "database.h"
+#define ADMIN_IMPL
+#include "admin.h"
 
 
 static database_t db;
@@ -296,12 +298,6 @@ static bool parse_positive_id(const char *buf, const size_t len, sqlite3_int64 *
 }
 
 static void on_http_request(fio_http_s *h) {
-    const fio_str_info_s method = fio_http_method(h);
-    if (method.len != 3 || memcmp(method.buf, "GET", 3) != 0) {
-        fio_http_send_error_response(h, 405);
-        return;
-    }
-
     const fio_str_info_s path = fio_http_path(h);
 
     /* 0. Exact route: /games */
@@ -381,7 +377,54 @@ static void on_http_request(fio_http_s *h) {
         return;
     }
 
-    fio_http_send_error_response(h, 404);
+    /* 3. Exact route: /admin */
+    const char admin_exact[] = "/admin";
+    const size_t admin_exact_len = sizeof(admin_exact) - 1;
+
+    if (path.len == admin_exact_len && memcmp(path.buf, admin_exact, admin_exact_len) == 0) {
+        admin_handle_admin(h, &db);
+        return;
+    }
+
+    /* 4. Admin sub-routes: /admin/login, /admin/logout, /admin/game */
+    const char admin_prefix[] = "/admin/";
+    const size_t admin_prefix_len = sizeof(admin_prefix) - 1;
+
+    if (path.len > admin_prefix_len && memcmp(path.buf, admin_prefix, admin_prefix_len) == 0) {
+        const char *sub = path.buf + admin_prefix_len;
+        const size_t sub_len = path.len - admin_prefix_len;
+
+        const char login_seg[] = "login";
+        const size_t login_len = sizeof(login_seg) - 1;
+        if (sub_len == login_len && memcmp(sub, login_seg, login_len) == 0) {
+            admin_handle_admin_login(h);
+            return;
+        }
+
+        const char logout_seg[] = "logout";
+        const size_t logout_len = sizeof(logout_seg) - 1;
+        if (sub_len == logout_len && memcmp(sub, logout_seg, logout_len) == 0) {
+            admin_handle_admin_logout(h);
+            return;
+        }
+
+        const char game_seg[] = "game";
+        const size_t game_len = sizeof(game_seg) - 1;
+        if (sub_len == game_len && memcmp(sub, game_seg, game_len) == 0) {
+            admin_handle_admin_game(h, &db);
+            return;
+        }
+
+        const char game_del_seg[] = "game/delete";
+        const size_t game_del_len = sizeof(game_del_seg) - 1;
+        if (sub_len == game_del_len && memcmp(sub, game_del_seg, game_del_len) == 0) {
+            admin_handle_admin_game_delete(h, &db);
+            return;
+        }
+
+        fio_http_send_error_response(h, 404);
+        return;
+    }
 }
 
 /* -------------------------------------------------------------------------- */
@@ -429,7 +472,7 @@ int main(void) {
     seed_mock_data(&db);
 
     fio_state_callback_add(FIO_CALL_AT_EXIT, on_server_stop, NULL);
-    if (!fio_http_listen("http://127.0.0.1:3000", .on_http = on_http_request)) {
+    if (!fio_http_listen("http://0.0.0.0:3000", .on_http = on_http_request)) {
         perror("Failed to start HTTP server");
         database_free(&db);
         return 1;
