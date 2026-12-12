@@ -128,7 +128,7 @@ export default function Explore() {
 
   const handlePrevGame = () => {
     setCurrentIndex((prev) =>
-      prev === 0 ? ALL_GAMES_CATALOG.length - 1 : prev - 1
+      prev === 0 ? ALL_GAMES_CATALOG.length - 1 : prev - 1,
     );
   };
 
@@ -145,10 +145,7 @@ export default function Explore() {
 
   return (
     <SafeAreaView
-      style={[
-        styles.container,
-        { backgroundColor: currentGame.accentColor },
-      ]}
+      style={[styles.container, { backgroundColor: currentGame.accentColor }]}
     >
       {/* ====================================================================
           BACKGROUND RIGHT-SIDE GAME ICON + SOLID-COLOR-TO-ICON FADE

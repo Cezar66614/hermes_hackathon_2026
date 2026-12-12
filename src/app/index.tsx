@@ -17,6 +17,7 @@ import {
 // 0. DATA TYPE DEFINITIONS
 // ============================================================================
 type DurationOption = "All games" | "10 mins" | "5 mins" | "3 mins";
+type MenuOption = DurationOption | "Home";
 
 interface GameItem {
   id: string;
@@ -99,6 +100,9 @@ const MOCK_HISTORY_GAMES: GameItem[] = [
   },
 ];
 
+// Combined catalog used when browsing in the filtered vertical scroll mode
+const ALL_GAMES: GameItem[] = [...MOCK_GAMES_OF_THE_DAY, ...MOCK_HISTORY_GAMES];
+
 const MagnifyingGlassIcon = () => (
   <View style={styles.iconContainer}>
     <View style={styles.iconLens} />
@@ -125,25 +129,37 @@ export default function Index() {
   const [selectedDuration, setSelectedDuration] =
     useState<DurationOption>("All games");
 
+  // Tracks whether the user has picked an option from the Play menu
+  const [isFilteredView, setIsFilteredView] = useState<boolean>(false);
+
+  // Adds the "Home" option to the menu once the user enters filtered view
+  const activeMenuOptions: MenuOption[] = isFilteredView
+    ? [...DURATION_OPTIONS, "Home"]
+    : DURATION_OPTIONS;
+
   // ============================================================================
   // 2. NAVIGATION & FILTER HANDLERS
   // ============================================================================
   const handleCardPress = (game: GameItem) => {
-    // Opens explore.tsx starting at the tapped game
     router.push({
       pathname: "/explore",
       params: { gameId: game.id },
     });
   };
 
-  const handleSelectDuration = (option: DurationOption) => {
-    setSelectedDuration(option);
-    setIsMenuOpen(false);
-
-    // Navigates to explore.tsx when "All games" is pressed
-    if (option === "All games") {
-      router.push("/explore");
+  // Handles menu selection: "Home" resets back to the initial screen,
+  // while duration options filter the vertical grid.
+  const handleSelectOption = (option: MenuOption) => {
+    if (option === "Home") {
+      setIsFilteredView(false);
+      setSelectedDuration("All games");
+      setIsMenuOpen(false);
+      return;
     }
+
+    setSelectedDuration(option);
+    setIsFilteredView(true);
+    setIsMenuOpen(false);
   };
 
   const filterGames = (list: GameItem[]): GameItem[] => {
@@ -152,8 +168,11 @@ export default function Index() {
         !searchQuery.trim() ||
         item.name.toLowerCase().includes(searchQuery.toLowerCase());
 
+      // Only apply duration filter once a menu option has been selected
       const matchesDuration =
-        selectedDuration === "All games" || item.duration === selectedDuration;
+        !isFilteredView ||
+        selectedDuration === "All games" ||
+        item.duration === selectedDuration;
 
       return matchesSearch && matchesDuration;
     });
@@ -161,7 +180,7 @@ export default function Index() {
 
   const renderGameCard: ListRenderItem<GameItem> = ({ item }) => (
     <TouchableOpacity
-      style={styles.cardContainer}
+      style={isFilteredView ? styles.gridCardContainer : styles.cardContainer}
       activeOpacity={0.75}
       onPress={() => handleCardPress(item)}
     >
@@ -193,35 +212,61 @@ export default function Index() {
         </View>
       </View>
 
-      {/* SECTION 1: GAMES OF THE DAY */}
-      <View style={styles.sectionContainer}>
-        <Text style={styles.sectionTitle}>Games of the day</Text>
-        <FlatList
-          data={filterGames(MOCK_GAMES_OF_THE_DAY)}
-          renderItem={renderGameCard}
-          keyExtractor={(item) => item.id}
-          horizontal={true}
-          showsHorizontalScrollIndicator={false}
-          contentContainerStyle={styles.carouselContent}
-          decelerationRate="fast"
-          snapToInterval={180}
-        />
+      {/* SECTION 1: GAMES OF THE DAY (or Selected Filter in Vertical Grid Mode) */}
+      <View
+        style={[
+          styles.sectionContainer,
+          isFilteredView && styles.filteredSectionContainer,
+        ]}
+      >
+        <Text style={styles.sectionTitle}>
+          {isFilteredView ? selectedDuration : "Games of the day"}
+        </Text>
+
+        {isFilteredView ? (
+          // Vertical scroll-down grid showing all games matching the selected filter
+          <FlatList
+            key="vertical-grid"
+            data={filterGames(ALL_GAMES)}
+            renderItem={renderGameCard}
+            keyExtractor={(item) => item.id}
+            numColumns={2}
+            showsVerticalScrollIndicator={false}
+            columnWrapperStyle={styles.gridRow}
+            contentContainerStyle={styles.gridContent}
+          />
+        ) : (
+          // Default horizontal Play Store-style carousel
+          <FlatList
+            key="horizontal-carousel"
+            data={filterGames(MOCK_GAMES_OF_THE_DAY)}
+            renderItem={renderGameCard}
+            keyExtractor={(item) => item.id}
+            horizontal={true}
+            showsHorizontalScrollIndicator={false}
+            contentContainerStyle={styles.carouselContent}
+            decelerationRate="fast"
+            snapToInterval={180}
+          />
+        )}
       </View>
 
-      {/* SECTION 2: HISTORY */}
-      <View style={styles.sectionContainer}>
-        <Text style={styles.sectionTitle}>History</Text>
-        <FlatList
-          data={filterGames(MOCK_HISTORY_GAMES)}
-          renderItem={renderGameCard}
-          keyExtractor={(item) => item.id}
-          horizontal={true}
-          showsHorizontalScrollIndicator={false}
-          contentContainerStyle={styles.carouselContent}
-          decelerationRate="fast"
-          snapToInterval={180}
-        />
-      </View>
+      {/* SECTION 2: HISTORY (Hidden once a filter option is selected) */}
+      {!isFilteredView && (
+        <View style={styles.sectionContainer}>
+          <Text style={styles.sectionTitle}>History</Text>
+          <FlatList
+            data={filterGames(MOCK_HISTORY_GAMES)}
+            renderItem={renderGameCard}
+            keyExtractor={(item) => item.id}
+            horizontal={true}
+            showsHorizontalScrollIndicator={false}
+            contentContainerStyle={styles.carouselContent}
+            decelerationRate="fast"
+            snapToInterval={180}
+          />
+        </View>
+      )}
 
       {isMenuOpen && (
         <Pressable
@@ -234,9 +279,13 @@ export default function Index() {
       <View style={styles.bottomPlayWrapper}>
         {isMenuOpen && (
           <View style={styles.dropdownMenu}>
-            {DURATION_OPTIONS.map((option, index) => {
-              const isSelected = selectedDuration === option;
-              const isLast = index === DURATION_OPTIONS.length - 1;
+            {activeMenuOptions.map((option, index) => {
+              const isSelected =
+                isFilteredView &&
+                option !== "Home" &&
+                selectedDuration === option;
+              const isHomeOption = option === "Home";
+              const isLast = index === activeMenuOptions.length - 1;
 
               return (
                 <TouchableOpacity
@@ -245,14 +294,16 @@ export default function Index() {
                     styles.dropdownItem,
                     !isLast && styles.dropdownItemBorder,
                     isSelected && styles.dropdownItemSelected,
+                    isHomeOption && styles.dropdownItemHome,
                   ]}
                   activeOpacity={0.7}
-                  onPress={() => handleSelectDuration(option)}
+                  onPress={() => handleSelectOption(option)}
                 >
                   <Text
                     style={[
                       styles.dropdownItemText,
                       isSelected && styles.dropdownItemTextSelected,
+                      isHomeOption && styles.dropdownItemHomeText,
                     ]}
                   >
                     {option}
@@ -270,7 +321,7 @@ export default function Index() {
         >
           <View style={styles.playTextGroup}>
             <Text style={styles.playButtonText}>Play</Text>
-            {selectedDuration !== "All games" && (
+            {isFilteredView && (
               <Text style={styles.playSubText}>{selectedDuration}</Text>
             )}
           </View>
@@ -321,7 +372,8 @@ const styles = StyleSheet.create({
     flexDirection: "row",
     alignItems: "center",
     paddingHorizontal: 26,
-    marginBottom: 26,
+    marginTop: 24,
+    marginBottom: 64,
   },
   searchInputWrapper: {
     flex: 1,
@@ -338,6 +390,10 @@ const styles = StyleSheet.create({
   sectionContainer: {
     marginBottom: 24,
   },
+  filteredSectionContainer: {
+    flex: 1,
+    marginBottom: 0,
+  },
   sectionTitle: {
     fontSize: 26,
     fontWeight: "800",
@@ -349,6 +405,20 @@ const styles = StyleSheet.create({
     paddingLeft: 26,
     paddingRight: 10,
   },
+  // Vertical 2-column grid layout styles (used when a filter option is active)
+  gridContent: {
+    paddingHorizontal: 26,
+    paddingBottom: 110, // Keeps bottom row clear of the Play button
+  },
+  gridRow: {
+    justifyContent: "space-between",
+    marginBottom: 18,
+  },
+  gridCardContainer: {
+    width: 162,
+    alignItems: "center",
+  },
+  // Horizontal card layout styles
   cardContainer: {
     width: 162,
     marginRight: 18,
@@ -414,12 +484,18 @@ const styles = StyleSheet.create({
   dropdownItemSelected: {
     backgroundColor: "#B8C0C8",
   },
+  dropdownItemHome: {
+    backgroundColor: "#C8CFD6",
+  },
   dropdownItemText: {
     fontSize: 18,
     fontWeight: "500",
     color: "#111111",
   },
   dropdownItemTextSelected: {
+    fontWeight: "700",
+  },
+  dropdownItemHomeText: {
     fontWeight: "700",
   },
   playButton: {
