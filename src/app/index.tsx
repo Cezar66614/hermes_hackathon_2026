@@ -478,6 +478,7 @@ export default function Index() {
     try {
       const controller = new AbortController();
       const timeout = setTimeout(() => controller.abort(), 4500);
+      console.log("Fetching:", `${url}/games/daily`);
       const res = await fetch(`${url}/games/daily`, {
         signal: controller.signal,
       });
@@ -491,7 +492,7 @@ export default function Index() {
       setConnectionError(
         err?.name === "AbortError"
           ? `Connection timed out reaching ${url}`
-          : `Could not reach ${url}. Verify IP, port, and Wi-Fi.`,
+          : `Failed reaching ${url}: ${err?.message || String(err)}`,
       );
     } finally {
       setIsConnecting(false);

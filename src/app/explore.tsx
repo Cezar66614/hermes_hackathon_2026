@@ -1,8 +1,10 @@
+import { File, Paths } from "expo-file-system";
+import * as Linking from "expo-linking";
 import { useLocalSearchParams, useRouter } from "expo-router";
+import * as Sharing from "expo-sharing";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   Animated,
-  Linking,
   PanResponder,
   Platform,
   SafeAreaView,
@@ -99,6 +101,19 @@ function getSurfaceColors(baseColor: string) {
     circleFill: `rgb(${Math.min(255, r + 12)}, ${Math.min(255, g + 12)}, ${Math.min(255, b + 12)})`,
     circleBorder: `rgb(${Math.min(255, r + 26)}, ${Math.min(255, g + 26)}, ${Math.min(255, b + 26)})`,
   };
+}
+
+function buildObtainiumJson(game: GameRecord): string {
+  const payload = {
+    apps: [
+      {
+        id: `com.experiencegarden.game.${game.id}`,
+        url: game.download,
+      },
+    ],
+  };
+
+  return JSON.stringify(payload, null, 2);
 }
 
 export default function Explore() {
@@ -315,13 +330,49 @@ export default function Explore() {
     const targetUrl = currentGame.download;
     if (!targetUrl) return;
 
+    // Android: Open Obtainium directly using the URL (pre-fills Add App screen)
+    // Android: Open Obtainium directly using the query-parameter deep link
+    if (Platform.OS === "android") {
+      const deepLink = `obtainium://add?url=${encodeURIComponent(targetUrl)}`;
+
+      try {
+        await Linking.openURL(deepLink);
+        return;
+      } catch {
+        // Obtainium not installed — fall through to JSON download/share
+      }
+    }
+
+    const jsonContent = buildObtainiumJson(currentGame);
+    const safeSlug =
+      currentGame.name
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, "-")
+        .replace(/^-|-$/g, "") || `game-${currentGame.id}`;
+    const fileName = `${safeSlug}-obtainium.json`;
+
     if (Platform.OS === "web" && typeof window !== "undefined") {
-      window.open(targetUrl, "_blank", "noopener,noreferrer");
+      const blob = new Blob([jsonContent], { type: "application/json" });
+      const blobUrl = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = blobUrl;
+      link.download = fileName;
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+      URL.revokeObjectURL(blobUrl);
       return;
     }
 
-    if (await Linking.canOpenURL(targetUrl)) {
-      await Linking.openURL(targetUrl);
+    const file = new File(Paths.cache, fileName);
+    file.write(jsonContent);
+
+    if (await Sharing.isAvailableAsync()) {
+      await Sharing.shareAsync(file.uri, {
+        mimeType: "application/json",
+        dialogTitle: `Import ${currentGame.name} into Obtainium`,
+        UTI: "public.json",
+      });
     }
   };
 
