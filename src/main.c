@@ -54,75 +54,20 @@ static void send_json(fio_http_s *h, const int status, const char *buf, const si
     fio_http_write(h, .buf = buf, .len = len, .copy = 0);
 }
 
-static char *json_escape_string(const char *str) {
-    if (!str) return NULL;
-
-    size_t extra = 0;
-    for (const char *p = str; *p; p++) {
-        const unsigned char c = (unsigned char)*p;
-        if (c == '"' || c == '\\' || c < 0x20) {
-            extra += 5; /* worst-case \u00XX */
-        }
-    }
-
-    const size_t len = strlen(str);
-    char *out = malloc(len + extra + 1);
-    if (!out) return NULL;
-
-    char *dst = out;
-    for (const char *p = str; *p; p++) {
-        const unsigned char c = (unsigned char)*p;
-        switch (c) {
-            case '"':  *dst++ = '\\'; *dst++ = '"';  break;
-            case '\\': *dst++ = '\\'; *dst++ = '\\'; break;
-            case '\b': *dst++ = '\\'; *dst++ = 'b';  break;
-            case '\f': *dst++ = '\\'; *dst++ = 'f';  break;
-            case '\n': *dst++ = '\\'; *dst++ = 'n';  break;
-            case '\r': *dst++ = '\\'; *dst++ = 'r';  break;
-            case '\t': *dst++ = '\\'; *dst++ = 't';  break;
-            default:
-                if (c < 0x20) {
-                    dst += sprintf(dst, "\\u%04x", c);
-                } else {
-                    *dst++ = (char)c;
-                }
-                break;
-        }
-    }
-    *dst = '\0';
+static fio_str_info_s json_escape_fio(const char *str, const size_t len) {
+    fio_str_info_s out = {0};
+    if (!str) return out;
+    /* Appends JSON-escaped content (without surrounding quotes) and NUL-terminates */
+    fio_string_write_escape(&out, FIO_STRING_REALLOC, str, len);
     return out;
 }
-static char *base64_encode(const uint8_t *data, const size_t len) {
-    static const char tbl[] =
-        "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
-    const size_t out_len = 4 * ((len + 2) / 3);
-    char *out = malloc(out_len + 1);
-    if (!out) return NULL;
+static fio_str_info_s base64_encode_fio(const uint8_t *data, const size_t len) {
+    fio_str_info_s out = {0};
+    if (!data && len) return out;
 
-    size_t i = 0, j = 0;
-    while (i + 2 < len) {
-        const uint32_t triple = ((uint32_t)data[i] << 16) |
-                          ((uint32_t)data[i + 1] << 8) |
-                          (uint32_t)data[i + 2];
-        out[j++] = tbl[(triple >> 18) & 0x3F];
-        out[j++] = tbl[(triple >> 12) & 0x3F];
-        out[j++] = tbl[(triple >> 6)  & 0x3F];
-        out[j++] = tbl[triple         & 0x3F];
-        i += 3;
-    }
-
-    if (i < len) {
-        uint32_t triple = (uint32_t)data[i] << 16;
-        if (i + 1 < len) triple |= (uint32_t)data[i + 1] << 8;
-
-        out[j++] = tbl[(triple >> 18) & 0x3F];
-        out[j++] = tbl[(triple >> 12) & 0x3F];
-        out[j++] = (i + 1 < len) ? tbl[(triple >> 6) & 0x3F] : '=';
-        out[j++] = '=';
-    }
-
-    out[j] = '\0';
+    /* Base64-encodes `data` into `out`, allocating via FIO_MEM_REALLOC and NUL-terminating */
+    fio_string_write_base64enc(&out, FIO_STRING_REALLOC, data, len, 0);
     return out;
 }
 
@@ -143,7 +88,7 @@ typedef struct {
     field_val_type_t type;
     union {
         sqlite3_int64 i64;
-        char *str;
+        fio_str_info_s str;
     } data;
 } game_field_result_t;
 
@@ -184,10 +129,17 @@ static game_field_result_t db_fetch_game_field(database_t *database,
 
         case SQLITE_TEXT: {
             const char *txt = (const char *)sqlite3_column_text(stmt, 0);
-            char *escaped = json_escape_string(txt ? txt : "");
-            if (escaped) {
+            const int bytes = sqlite3_column_bytes(stmt, 0);
+            if (!txt || bytes <= 0) {
+                /* Empty non-NULL string: "" */
                 res.type = FIELD_VAL_TEXT;
-                res.data.str = escaped;
+                res.data.str = (fio_str_info_s){0};
+            } else {
+                const fio_str_info_s escaped = json_escape_fio(txt, (size_t)bytes);
+                if (escaped.buf) {
+                    res.type = FIELD_VAL_TEXT;
+                    res.data.str = escaped;
+                }
             }
             break;
         }
@@ -198,8 +150,8 @@ static game_field_result_t db_fetch_game_field(database_t *database,
             if (bytes <= 0 || !blob) {
                 res.type = FIELD_VAL_NULL;
             } else {
-                char *b64 = base64_encode((const uint8_t *)blob, (size_t)bytes);
-                if (b64) {
+                const fio_str_info_s b64 = base64_encode_fio((const uint8_t *)blob, (size_t)bytes);
+                if (b64.buf) {
                     res.type = FIELD_VAL_BLOB;
                     res.data.str = b64;
                 }
@@ -302,19 +254,22 @@ static void handle_game_field(fio_http_s *h,
 
         case FIELD_VAL_TEXT:
         case FIELD_VAL_BLOB: {
-            const size_t cap = strlen(res.data.str) + field->len + 64;
-            char *buf = malloc(cap);
-            if (!buf) {
-                free(res.data.str);
+            fio_str_info_s json = {0};
+            fio_string_write2(&json, FIO_STRING_REALLOC,
+                              FIO_STRING_WRITE_STR2("{\"id\":", 6),
+                              FIO_STRING_WRITE_NUM(game_id),
+                              FIO_STRING_WRITE_STR2(",\"", 2),
+                              FIO_STRING_WRITE_STR2(field->segment, field->len),
+                              FIO_STRING_WRITE_STR2("\":\"", 3),
+                              FIO_STRING_WRITE_STR2(res.data.str.buf, res.data.str.len),
+                              FIO_STRING_WRITE_STR2("\"}", 2));
+            FIO_MEM_FREE(res.data.str.buf, res.data.str.len + 1);
+            if (!json.buf) {
                 fio_http_send_error_response(h, 500);
                 return;
             }
-            const int len = snprintf(buf, cap,
-                               "{\"id\":%lld,\"%s\":\"%s\"}",
-                               (long long)game_id, field->segment, res.data.str);
-            free(res.data.str);
-            send_json(h, 200, buf, (size_t)len);
-            free(buf);
+            send_json(h, 200, json.buf, json.len);
+            FIO_MEM_FREE(json.buf, json.len + 1);
             return;
         }
     }
@@ -348,6 +303,15 @@ static void on_http_request(fio_http_s *h) {
     }
 
     const fio_str_info_s path = fio_http_path(h);
+
+    /* 0. Exact route: /games */
+    const char games_exact[] = "/games";
+    const size_t games_exact_len = sizeof(games_exact) - 1;
+
+    if (path.len == games_exact_len && memcmp(path.buf, games_exact, games_exact_len) == 0) {
+        handle_games_by_tag(h, DATABASE_QUERY_GET_GAMES);
+        return;
+    }
 
     /* 1. Single-segment route: /games/<tag> */
     const char games_prefix[] = "/games/";

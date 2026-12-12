@@ -9,6 +9,7 @@
 
 enum database_query {
     DATABASE_QUERY_GET_GAMES_SHORT = 0,
+    DATABASE_QUERY_GET_GAMES,
     DATABASE_QUERY_GET_GAMES_MID,
     DATABASE_QUERY_GET_GAMES_LONG,
     DATABASE_QUERY_GET_GAMES_DAILY,
@@ -21,6 +22,10 @@ enum database_query {
 };
 
 static const char *database_query_string[DATABASE_QUERY_COUNT] = {
+    [DATABASE_QUERY_GET_GAMES] =
+        "SELECT g.id "
+        "FROM games g;",
+
     [DATABASE_QUERY_GET_GAMES_SHORT] =
         "SELECT g.id "
         "FROM games g "
