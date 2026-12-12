@@ -2,27 +2,21 @@ import { useLocalSearchParams, useRouter } from "expo-router";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   Animated,
-  Image,
   Linking,
   PanResponder,
   Platform,
   SafeAreaView,
+  ScrollView,
   StyleSheet,
   Text,
   TouchableOpacity,
   View,
 } from "react-native";
-import { addToHistory } from "../utils/historyStore";
-
-const API_BASE_URL =
-  Platform.OS === "web"
-    ? "http://localhost:8010/proxy"
-    : Platform.OS === "android"
-      ? "http://10.0.2.2:3000"
-      : "http://127.0.0.1:3000";
+import { addToHistory, getHistoryIds } from "../utils/historyStore";
+import { getApiBaseUrl } from "../utils/serverConfig";
 
 const SCREEN_WIDTH = 411;
-const FALLBACK_COLORS = ["#2B1218", "#1C1826", "#181C1E", "#131F24", "#151922"];
+const FALLBACK_COLORS = ["#242E18", "#182B1E", "#2D2716", "#2B1B18", "#1F261A"];
 
 export type GameCategory = "short" | "mid" | "long" | "daily";
 
@@ -36,14 +30,13 @@ const VALID_CATEGORIES: ReadonlySet<string> = new Set([
 export interface GameRecord {
   id: number;
   name: string;
-  icon: string | null;
   description: string;
   time: number; // minutes
   download: string;
-  fallbackAccentColor: string;
+  accentColor: string;
 }
 
-const gameCache = new Map<number, GameRecord>();
+const gameCache = new Map<string, GameRecord>();
 
 async function safeGetJson<T>(url: string, fallback: T): Promise<T> {
   try {
@@ -56,107 +49,36 @@ async function safeGetJson<T>(url: string, fallback: T): Promise<T> {
 }
 
 async function fetchGame(id: number): Promise<GameRecord> {
-  const cached = gameCache.get(id);
+  const baseUrl = getApiBaseUrl();
+  const cacheKey = `${baseUrl}:${id}`;
+  const cached = gameCache.get(cacheKey);
   if (cached) return cached;
 
-  const [nameRes, iconRes, descRes, timeRes, dlRes] = await Promise.all([
-    safeGetJson<{ name?: string }>(`${API_BASE_URL}/game/${id}/name`, {}),
-    safeGetJson<{ icon?: string | null }>(`${API_BASE_URL}/game/${id}/icon`, {}),
+  const [nameRes, descRes, timeRes, dlRes] = await Promise.all([
+    safeGetJson<{ name?: string }>(`${baseUrl}/game/${id}/name`, {}),
     safeGetJson<{ description?: string | null }>(
-      `${API_BASE_URL}/game/${id}/description`,
+      `${baseUrl}/game/${id}/description`,
       {},
     ),
-    safeGetJson<{ time?: number | null }>(`${API_BASE_URL}/game/${id}/time`, {}),
-    safeGetJson<{ download?: string }>(
-      `${API_BASE_URL}/game/${id}/download`,
-      {},
-    ),
+    safeGetJson<{ time?: number | null }>(`${baseUrl}/game/${id}/time`, {}),
+    safeGetJson<{ download?: string }>(`${baseUrl}/game/${id}/download`, {}),
   ]);
-
-  const cleanIcon = iconRes.icon ? iconRes.icon.replace(/\s+/g, "") : null;
 
   const record: GameRecord = {
     id,
     name: nameRes.name || `Game #${id}`,
-    icon: cleanIcon,
-    description: descRes.description || "",
+    description: descRes.description || "No description available.",
     time: Math.max(1, Math.round((timeRes.time ?? 300) / 60)),
     download: dlRes.download || "",
-    fallbackAccentColor: FALLBACK_COLORS[id % FALLBACK_COLORS.length],
+    accentColor: FALLBACK_COLORS[id % FALLBACK_COLORS.length],
   };
 
-  gameCache.set(id, record);
+  gameCache.set(cacheKey, record);
   return record;
 }
 
-function normalizeBase64Uri(icon: string | null): string | null {
-  if (!icon) return null;
-  const cleaned = icon.replace(/\s+/g, "");
-  if (cleaned.startsWith("data:image/") || cleaned.startsWith("http")) {
-    return cleaned;
-  }
-  return `data:image/png;base64,${cleaned}`;
-}
-
-function extractDominantColorWeb(
-  uri: string,
-  fallbackColor: string,
-): Promise<string> {
-  return new Promise((resolve) => {
-    if (Platform.OS !== "web" || typeof document === "undefined") {
-      return resolve(fallbackColor);
-    }
-
-    const img = new window.Image();
-    img.crossOrigin = "Anonymous";
-    img.onload = () => {
-      try {
-        const canvas = document.createElement("canvas");
-        const ctx = canvas.getContext("2d");
-        if (!ctx) return resolve(fallbackColor);
-
-        canvas.width = 24;
-        canvas.height = 24;
-        ctx.drawImage(img, 0, 0, 24, 24);
-        const { data } = ctx.getImageData(0, 0, 24, 24);
-
-        const buckets: Record<
-          string,
-          { count: number; r: number; g: number; b: number }
-        > = {};
-        let top = { count: 0, r: 43, g: 18, b: 24 };
-
-        for (let i = 0; i < data.length; i += 4) {
-          const [r, g, b, a] = [data[i], data[i + 1], data[i + 2], data[i + 3]];
-          if (a < 128) continue;
-          if (r > 235 && g > 235 && b > 235) continue;
-          if (r < 15 && g < 15 && b < 15) continue;
-
-          const key = `${Math.round(r / 32) * 32}-${Math.round(g / 32) * 32}-${Math.round(b / 32) * 32
-            }`;
-          buckets[key] ??= { count: 0, r: 0, g: 0, b: 0 };
-          buckets[key].count++;
-          buckets[key].r += r;
-          buckets[key].g += g;
-          buckets[key].b += b;
-
-          if (buckets[key].count > top.count) top = buckets[key];
-        }
-
-        if (!top.count) return resolve(fallbackColor);
-        const avg = (sum: number) => Math.round((sum / top.count) * 0.65);
-        resolve(`rgb(${avg(top.r)}, ${avg(top.g)}, ${avg(top.b)})`);
-      } catch {
-        resolve(fallbackColor);
-      }
-    };
-    img.onerror = () => resolve(fallbackColor);
-    img.src = uri;
-  });
-}
-
-function getSubtleCircleColors(baseColor: string) {
-  let [r, g, b] = [43, 18, 24];
+function getSurfaceColors(baseColor: string) {
+  let [r, g, b] = [36, 46, 24];
   const hex = baseColor.match(/^#([0-9a-f]{6})$/i);
   const rgb = baseColor.match(/rgb\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*\)/i);
 
@@ -172,77 +94,12 @@ function getSubtleCircleColors(baseColor: string) {
   }
 
   return {
-    fill: `rgb(${Math.min(255, r + 9)}, ${Math.min(255, g + 9)}, ${Math.min(255, b + 9)})`,
-    border: `rgb(${Math.min(255, r + 18)}, ${Math.min(255, g + 18)}, ${Math.min(255, b + 18)})`,
+    cardFill: `rgb(${Math.min(255, r + 14)}, ${Math.min(255, g + 14)}, ${Math.min(255, b + 14)})`,
+    cardBorder: `rgb(${Math.min(255, r + 32)}, ${Math.min(255, g + 32)}, ${Math.min(255, b + 32)})`,
+    circleFill: `rgb(${Math.min(255, r + 12)}, ${Math.min(255, g + 12)}, ${Math.min(255, b + 12)})`,
+    circleBorder: `rgb(${Math.min(255, r + 26)}, ${Math.min(255, g + 26)}, ${Math.min(255, b + 26)})`,
   };
 }
-
-const HORIZONTAL_STEPS = 64;
-const BOTTOM_CURVE_STEPS = 48;
-
-const HighResCurvedFadeOverlay = ({ color }: { color: string }) => {
-  if (Platform.OS === "web") {
-    return (
-      <>
-        <View
-          style={[
-            styles.fullOverlay,
-            {
-              // @ts-ignore - web-only CSS property
-              backgroundImage: `linear-gradient(to right, ${color} 0%, ${color} 6%, transparent 78%)`,
-            },
-          ]}
-        />
-        <View
-          style={[
-            styles.fullOverlay,
-            {
-              // @ts-ignore - web-only CSS property
-              backgroundImage: `radial-gradient(125% 74% at 84% 24%, transparent 0%, transparent 46%, ${color} 84%, ${color} 100%)`,
-            },
-          ]}
-        />
-      </>
-    );
-  }
-
-  return (
-    <>
-      <View style={styles.nativeFadeRow}>
-        {Array.from({ length: HORIZONTAL_STEPS }).map((_, i) => (
-          <View
-            key={`h-${i}`}
-            style={{
-              flex: 1,
-              height: "100%",
-              backgroundColor: color,
-              opacity: Math.pow(1 - i / (HORIZONTAL_STEPS - 1), 2.3),
-            }}
-          />
-        ))}
-      </View>
-
-      <View style={styles.nativeBottomCurveWrapper}>
-        {Array.from({ length: BOTTOM_CURVE_STEPS }).map((_, i) => {
-          const progress = i / (BOTTOM_CURVE_STEPS - 1);
-          return (
-            <View
-              key={`b-${i}`}
-              style={{
-                flex: 1,
-                width: `${Math.round(35 + progress * 65)}%` as any,
-                alignSelf: "flex-start",
-                backgroundColor: color,
-                opacity: Math.pow(progress, 1.45),
-                borderTopRightRadius: 140,
-              }}
-            />
-          );
-        })}
-      </View>
-    </>
-  );
-};
 
 export default function Explore() {
   const router = useRouter();
@@ -251,11 +108,11 @@ export default function Explore() {
     category?: string;
   }>();
 
+  const isHistoryMode = category === "history";
+
   const [gameIds, setGameIds] = useState<number[]>([]);
   const [currentIndex, setCurrentIndex] = useState(0);
   const [currentGame, setCurrentGame] = useState<GameRecord | null>(null);
-  const [imageLoadFailed, setImageLoadFailed] = useState(false);
-  const [dominantColor, setDominantColor] = useState(FALLBACK_COLORS[0]);
 
   const slideX = useRef(new Animated.Value(0)).current;
   const contentOpacity = useRef(new Animated.Value(1)).current;
@@ -263,12 +120,16 @@ export default function Explore() {
   const totalRef = useRef(0);
   totalRef.current = gameIds.length;
 
+  const isHistoryModeRef = useRef(isHistoryMode);
+  isHistoryModeRef.current = isHistoryMode;
+
   const wrapIndex = (i: number, total: number) =>
     total > 0 ? ((i % total) + total) % total : 0;
 
-  // 1. Query GET /games/{category} (or aggregate short + mid + long for all games)
+  // 1. Query GET /games/{category} (or history IDs / aggregated all games)
   useEffect(() => {
     let active = true;
+    const baseUrl = getApiBaseUrl();
 
     const extractIds = (data: { id?: unknown[] }): number[] =>
       Array.isArray(data.id)
@@ -279,8 +140,12 @@ export default function Explore() {
         : [];
 
     const loadIds = async (): Promise<number[]> => {
+      if (category === "history") {
+        return getHistoryIds();
+      }
+
       if (category && VALID_CATEGORIES.has(category)) {
-        const res = await fetch(`${API_BASE_URL}/games/${category}`);
+        const res = await fetch(`${baseUrl}/games/${category}`);
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const data: { id?: unknown[] } = await res.json();
         return extractIds(data);
@@ -289,7 +154,7 @@ export default function Explore() {
       const categories = ["short", "mid", "long"] as const;
       const responses = await Promise.all(
         categories.map((cat) =>
-          safeGetJson<{ id?: unknown[] }>(`${API_BASE_URL}/games/${cat}`, {
+          safeGetJson<{ id?: unknown[] }>(`${baseUrl}/games/${cat}`, {
             id: [],
           }),
         ),
@@ -304,7 +169,6 @@ export default function Explore() {
         if (!active) return;
         setGameIds(ids);
 
-        // Start from tapped gameId if present in this category, otherwise index 0 (beginning of JSON array)
         const parsedParamId = gameId ? Number(gameId) : NaN;
         const startIdx = Number.isInteger(parsedParamId)
           ? ids.indexOf(parsedParamId)
@@ -321,7 +185,7 @@ export default function Explore() {
     };
   }, [category, gameId]);
 
-  // 2. Query /game/{id}/{name,icon,description,time,download} for current game & prefetch neighbors
+  // 2. Query /game/{id}/{name,description,time,download} for current game & prefetch neighbors
   useEffect(() => {
     const total = gameIds.length;
     if (!total) return;
@@ -335,7 +199,7 @@ export default function Explore() {
       })
       .catch((err) => console.error(`Failed to fetch game ${activeId}:`, err));
 
-    if (total > 1) {
+    if (!isHistoryMode && total > 1) {
       fetchGame(gameIds[wrapIndex(currentIndex + 1, total)]).catch(() => { });
       fetchGame(gameIds[wrapIndex(currentIndex - 1, total)]).catch(() => { });
     }
@@ -343,29 +207,15 @@ export default function Explore() {
     return () => {
       active = false;
     };
-  }, [gameIds, currentIndex]);
+  }, [gameIds, currentIndex, isHistoryMode]);
 
-  // 3. Extract dominant color from current game's icon
-  const resolvedIconUri = normalizeBase64Uri(currentGame?.icon ?? null);
-
-  useEffect(() => {
-    if (!currentGame) return;
-    setImageLoadFailed(false);
-    setDominantColor(currentGame.fallbackAccentColor);
-
-    if (resolvedIconUri) {
-      extractDominantColorWeb(
-        resolvedIconUri,
-        currentGame.fallbackAccentColor,
-      ).then(setDominantColor);
-    }
-  }, [currentGame, resolvedIconUri]);
-
-  // 4. Circular slide transition (delta: +1 next, -1 prev)
+  // 3. Circular slide transition (delta: +1 next, -1 prev)
   const triggerSlideTransition = useCallback(
     (delta: 1 | -1) => {
       const total = totalRef.current;
-      if (isAnimatingRef.current || total === 0) return;
+      if (isHistoryModeRef.current || isAnimatingRef.current || total === 0) {
+        return;
+      }
       isAnimatingRef.current = true;
 
       const exitTargetX =
@@ -406,10 +256,11 @@ export default function Explore() {
     [contentOpacity, slideX],
   );
 
-  // 5. Touch / mouse swipe gestures
+  // 4. Touch / mouse swipe gestures (disabled in history mode)
   const panResponder = useRef(
     PanResponder.create({
       onMoveShouldSetPanResponder: (_, g) =>
+        !isHistoryModeRef.current &&
         !isAnimatingRef.current &&
         Math.abs(g.dx) > 12 &&
         Math.abs(g.dx) > Math.abs(g.dy) * 1.2,
@@ -454,6 +305,13 @@ export default function Explore() {
     if (!currentGame) return;
     addToHistory(currentGame.id);
 
+    if (isHistoryMode) {
+      const updated = getHistoryIds();
+      setGameIds(updated);
+      const nextIdx = updated.indexOf(currentGame.id);
+      if (nextIdx >= 0) setCurrentIndex(nextIdx);
+    }
+
     const targetUrl = currentGame.download;
     if (!targetUrl) return;
 
@@ -467,44 +325,25 @@ export default function Explore() {
     }
   };
 
-  const circleColors = getSubtleCircleColors(dominantColor);
+  const bgColor = currentGame?.accentColor ?? FALLBACK_COLORS[0];
+  const surface = getSurfaceColors(bgColor);
 
   return (
     <SafeAreaView
-      style={[styles.container, { backgroundColor: dominantColor }]}
+      style={[styles.container, { backgroundColor: bgColor }]}
       {...panResponder.panHandlers}
     >
-      {/* RIGHT-SIDE FULL-HEIGHT BASE64 GAME ICON + INVERTED CURVED FADE */}
-      <Animated.View
-        style={[
-          styles.rightArtWrapper,
-          {
-            opacity: contentOpacity,
-            transform: [{ translateX: Animated.multiply(slideX, 0.45) }],
-          },
-        ]}
-        pointerEvents="none"
-      >
-        {resolvedIconUri && !imageLoadFailed ? (
-          <Image
-            source={{ uri: resolvedIconUri }}
-            style={styles.gameIconImage}
-            onError={() => setImageLoadFailed(true)}
-          />
-        ) : (
-          <View style={styles.placeholderIconBox}>
-            <Text style={styles.placeholderIconText}>game icon</Text>
-          </View>
-        )}
-
-        <HighResCurvedFadeOverlay color={dominantColor} />
-      </Animated.View>
-
-      {/* TOP BAR: <- back */}
+      {/* TOP BAR: <- back (positioned comfortably below status bar) */}
       <View style={styles.topBar}>
         <TouchableOpacity
-          style={styles.backButton}
-          activeOpacity={0.7}
+          style={[
+            styles.backButton,
+            {
+              backgroundColor: surface.circleFill,
+              borderColor: surface.circleBorder,
+            },
+          ]}
+          activeOpacity={0.75}
           onPress={() =>
             router.canGoBack() ? router.back() : router.replace("/")
           }
@@ -514,55 +353,76 @@ export default function Explore() {
         </TouchableOpacity>
       </View>
 
-      {/* UPPER-LEFT CONTENT */}
+      {/* MAIN GAME DETAILS */}
       {currentGame && (
         <Animated.View
           style={[
-            styles.infoBlock,
+            styles.contentWrapper,
             {
               opacity: contentOpacity,
               transform: [{ translateX: slideX }],
             },
           ]}
         >
-          <Text style={styles.gameTitle}>{currentGame.name}</Text>
-
-          <View
-            style={[
-              styles.timeBadge,
-              {
-                backgroundColor: circleColors.fill,
-                borderColor: circleColors.border,
-              },
-            ]}
+          <ScrollView
+            showsVerticalScrollIndicator={false}
+            contentContainerStyle={styles.scrollContent}
           >
-            <Text style={styles.timeBadgeText}>{currentGame.time} mins</Text>
-          </View>
+            <Text style={styles.gameTitle}>{currentGame.name}</Text>
 
-          <Text style={styles.gameDescription}>{currentGame.description}</Text>
+            <View
+              style={[
+                styles.timeBadge,
+                {
+                  backgroundColor: surface.cardFill,
+                  borderColor: surface.cardBorder,
+                },
+              ]}
+            >
+              <Text style={styles.timeBadgeText}>
+                ⏱ {currentGame.time} min{currentGame.time === 1 ? "" : "s"}
+              </Text>
+            </View>
+
+            <View
+              style={[
+                styles.descriptionCard,
+                {
+                  backgroundColor: surface.cardFill,
+                  borderColor: surface.cardBorder,
+                },
+              ]}
+            >
+              <Text style={styles.gameDescription}>
+                {currentGame.description}
+              </Text>
+            </View>
+          </ScrollView>
         </Animated.View>
       )}
 
-      {/* BOTTOM CONTROLS */}
+      {/* BOTTOM CONTROLS: aligned horizontally at the same vertical center */}
       <View style={styles.bottomControls}>
-        <TouchableOpacity
-          style={styles.arrowColumnButton}
-          activeOpacity={0.7}
-          onPress={() => triggerSlideTransition(-1)}
-        >
-          <View
-            style={[
-              styles.subtleArrowCircle,
-              {
-                backgroundColor: circleColors.fill,
-                borderColor: circleColors.border,
-              },
-            ]}
+        {!isHistoryMode && (
+          <TouchableOpacity
+            style={styles.arrowColumnButton}
+            activeOpacity={0.75}
+            onPress={() => triggerSlideTransition(-1)}
           >
-            <Text style={styles.arrowText}>←</Text>
-          </View>
-          <Text style={styles.arrowSubLabel}>back</Text>
-        </TouchableOpacity>
+            <View
+              style={[
+                styles.subtleArrowCircle,
+                {
+                  backgroundColor: surface.circleFill,
+                  borderColor: surface.circleBorder,
+                },
+              ]}
+            >
+              <Text style={styles.arrowText}>←</Text>
+            </View>
+            <Text style={styles.arrowSubLabel}>last</Text>
+          </TouchableOpacity>
+        )}
 
         <TouchableOpacity
           style={styles.playInstallButton}
@@ -572,24 +432,26 @@ export default function Explore() {
           <Text style={styles.playInstallText}>Play / Install</Text>
         </TouchableOpacity>
 
-        <TouchableOpacity
-          style={styles.arrowColumnButton}
-          activeOpacity={0.7}
-          onPress={() => triggerSlideTransition(1)}
-        >
-          <View
-            style={[
-              styles.subtleArrowCircle,
-              {
-                backgroundColor: circleColors.fill,
-                borderColor: circleColors.border,
-              },
-            ]}
+        {!isHistoryMode && (
+          <TouchableOpacity
+            style={styles.arrowColumnButton}
+            activeOpacity={0.75}
+            onPress={() => triggerSlideTransition(1)}
           >
-            <Text style={styles.arrowText}>→</Text>
-          </View>
-          <Text style={styles.arrowSubLabel}>next</Text>
-        </TouchableOpacity>
+            <View
+              style={[
+                styles.subtleArrowCircle,
+                {
+                  backgroundColor: surface.circleFill,
+                  borderColor: surface.circleBorder,
+                },
+              ]}
+            >
+              <Text style={styles.arrowText}>→</Text>
+            </View>
+            <Text style={styles.arrowSubLabel}>next</Text>
+          </TouchableOpacity>
+        )}
       </View>
     </SafeAreaView>
   );
@@ -598,147 +460,115 @@ export default function Explore() {
 const styles = StyleSheet.create({
   container: {
     flex: 1,
-    paddingTop: 24,
-  },
-  rightArtWrapper: {
-    position: "absolute",
-    top: 0,
-    bottom: 0,
-    right: 0,
-    width: "84%",
-  },
-  gameIconImage: {
-    width: "100%",
-    height: "100%",
-    resizeMode: "cover",
-  },
-  placeholderIconBox: {
-    width: "100%",
-    height: "100%",
-    backgroundColor: "#4A5260",
-    justifyContent: "center",
-    alignItems: "center",
-  },
-  placeholderIconText: {
-    color: "#E0E4EC",
-    fontSize: 18,
-    fontWeight: "600",
-    transform: [{ rotate: "-90deg" }],
-  },
-  fullOverlay: {
-    position: "absolute",
-    top: 0,
-    bottom: 0,
-    left: 0,
-    right: 0,
-  },
-  nativeFadeRow: {
-    position: "absolute",
-    top: 0,
-    bottom: 0,
-    left: 0,
-    right: 0,
-    flexDirection: "row",
-  },
-  nativeBottomCurveWrapper: {
-    position: "absolute",
-    bottom: 0,
-    left: 0,
-    right: 0,
-    height: "36%",
-    flexDirection: "column",
   },
   topBar: {
     paddingHorizontal: 24,
-    marginBottom: 28,
+    paddingTop: 44,
+    marginBottom: 24,
     zIndex: 10,
   },
   backButton: {
     flexDirection: "row",
     alignItems: "center",
     alignSelf: "flex-start",
-    paddingVertical: 6,
+    paddingHorizontal: 14,
+    paddingVertical: 8,
+    borderRadius: 20,
+    borderWidth: 1,
   },
   backArrow: {
-    fontSize: 24,
-    color: "#FFFFFF",
-    marginRight: 8,
-    fontWeight: "600",
-  },
-  backText: {
     fontSize: 20,
     color: "#FFFFFF",
-    fontWeight: "500",
+    marginRight: 6,
+    fontWeight: "700",
+    lineHeight: 22,
   },
-  infoBlock: {
+  backText: {
+    fontSize: 17,
+    color: "#F3F5EE",
+    fontWeight: "600",
+  },
+  contentWrapper: {
+    flex: 1,
     paddingHorizontal: 24,
-    maxWidth: "78%",
-    zIndex: 10,
+  },
+  scrollContent: {
+    paddingBottom: 24,
   },
   gameTitle: {
-    fontSize: 34,
+    fontSize: 38,
+    lineHeight: 44,
     fontWeight: "800",
     color: "#FFFFFF",
-    marginBottom: 8,
+    letterSpacing: -0.5,
+    marginBottom: 14,
   },
   timeBadge: {
     alignSelf: "flex-start",
-    paddingHorizontal: 10,
-    paddingVertical: 4,
-    borderRadius: 10,
-    borderWidth: 1,
-    marginBottom: 12,
+    paddingHorizontal: 14,
+    paddingVertical: 7,
+    borderRadius: 12,
+    borderWidth: 1.5,
+    marginBottom: 22,
   },
   timeBadgeText: {
-    fontSize: 13,
-    fontWeight: "600",
-    color: "#E2E6EE",
+    fontSize: 15,
+    fontWeight: "700",
+    color: "#DCE8C8",
+    letterSpacing: 0.3,
+  },
+  descriptionCard: {
+    borderRadius: 18,
+    borderWidth: 1,
+    padding: 20,
   },
   gameDescription: {
-    fontSize: 17,
-    lineHeight: 24,
-    color: "#F3E8EA",
+    fontSize: 18,
+    lineHeight: 28,
+    fontWeight: "400",
+    color: "#F6F8F2",
+    letterSpacing: 0.2,
   },
   bottomControls: {
-    marginTop: "auto",
     flexDirection: "row",
-    alignItems: "center",
+    alignItems: "flex-start",
     justifyContent: "space-between",
     paddingHorizontal: 20,
+    paddingTop: 12,
     paddingBottom: 28,
     zIndex: 10,
   },
   arrowColumnButton: {
-    width: 56,
+    width: 60,
     alignItems: "center",
     justifyContent: "center",
   },
   subtleArrowCircle: {
-    width: 44,
-    height: 44,
-    borderRadius: 22,
-    borderWidth: 1,
+    width: 54,
+    height: 54,
+    borderRadius: 27,
+    borderWidth: 1.5,
     alignItems: "center",
     justifyContent: "center",
   },
   arrowText: {
     fontSize: 24,
     color: "#FFFFFF",
-    fontWeight: "600",
+    fontWeight: "700",
     lineHeight: 26,
   },
   arrowSubLabel: {
     fontSize: 13,
     fontWeight: "600",
-    color: "#E2E6EE",
-    marginTop: 4,
+    color: "#E8EDE0",
+    marginTop: 6,
     letterSpacing: 0.4,
   },
   playInstallButton: {
     flex: 1,
-    height: 58,
-    marginHorizontal: 10,
-    backgroundColor: "#F5E6E8",
+    height: 54,
+    marginHorizontal: 12,
+    backgroundColor: "#ECEFE2",
     borderRadius: 16,
     borderWidth: 1.5,
     borderColor: "#FFFFFF",
@@ -748,6 +578,6 @@ const styles = StyleSheet.create({
   playInstallText: {
     fontSize: 20,
     fontWeight: "700",
-    color: "#1A0A0D",
+    color: "#11150D",
   },
 });

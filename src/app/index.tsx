@@ -5,9 +5,7 @@ import {
   FlatList,
   Image,
   ListRenderItem,
-  NativeScrollEvent,
-  NativeSyntheticEvent,
-  Platform,
+  PanResponder,
   Pressable,
   SafeAreaView,
   StyleSheet,
@@ -18,24 +16,18 @@ import {
   View,
 } from "react-native";
 import { clearHistory, getHistoryIds } from "../utils/historyStore";
+import { getApiBaseUrl, setApiBaseUrl } from "../utils/serverConfig";
 
 // ============================================================================
-// 0. DATA TYPE DEFINITIONS & BACKEND CONFIG
+// 0. DATA TYPE DEFINITIONS & THEME CONFIG
 // ============================================================================
-const API_BASE_URL =
-  Platform.OS === "web"
-    ? "http://localhost:8010/proxy"
-    : Platform.OS === "android"
-      ? "http://10.0.2.2:3000"
-      : "http://127.0.0.1:3000";
-
 type DurationOption = "All games" | "10 mins" | "5 mins" | "3 mins";
 type MenuOption = DurationOption | "Home";
-type BackendCategory = "short" | "mid" | "long" | "daily";
+type BackendCategory = "short" | "mid" | "long" | "daily" | "history";
 
 const DURATION_TO_CATEGORY: Record<
   Exclude<DurationOption, "All games">,
-  BackendCategory
+  Exclude<BackendCategory, "daily" | "history">
 > = {
   "3 mins": "short",
   "5 mins": "mid",
@@ -65,49 +57,55 @@ const CARD_GAP = 18;
 const SNAP_INTERVAL = CARD_WIDTH + CARD_GAP;
 
 const LIGHT_THEME = {
-  background: "#FFFFFF",
-  textPrimary: "#111111",
-  textHeading: "#000000",
-  textMuted: "#666666",
-  border: "#222222",
-  icon: "#222222",
-  cardPlaceholder: "#545454",
-  playButtonBg: "#C5CBD1",
-  playButtonText: "#000000",
-  dropdownBg: "#D8DDE2",
-  dropdownBorder: "#C2C8CE",
-  dropdownSelected: "#B8C0C8",
-  dropdownHome: "#C8CFD6",
-  drawerBg: "#FFFFFF",
-  drawerDivider: "#E5E7EB",
-  drawerRowDivider: "#F1F3F5",
-  closeBtnBg: "#F1F3F5",
+  background: "#F8F9F4",
+  textPrimary: "#191D14",
+  textHeading: "#11150D",
+  textMuted: "#5E6650",
+  border: "#3B5E38",
+  icon: "#2D3B1E",
+  cardPlaceholder: "#DCE2CE",
+  playButtonBg: "#556B2F",
+  playButtonText: "#FFFFFF",
+  dropdownBg: "#ECEFE2",
+  dropdownBorder: "#CDD4BD",
+  dropdownSelected: "#D5DEC2",
+  dropdownHome: "#DFE6CE",
+  drawerBg: "#F8F9F4",
+  drawerDivider: "#DCE2CE",
+  drawerRowDivider: "#ECEFE2",
+  closeBtnBg: "#ECEFE2",
+  switchTrackOff: "#CDD4BD",
+  switchTrackOn: "#556B2F",
+  dangerText: "#B53D2A",
 };
 
 const DARK_THEME = {
-  background: "#121212",
-  textPrimary: "#F5F5F5",
+  background: "#131610",
+  textPrimary: "#F3F5EE",
   textHeading: "#FFFFFF",
-  textMuted: "#A0A6AD",
-  border: "#E5E7EB",
-  icon: "#F5F5F5",
-  cardPlaceholder: "#2C2E33",
-  playButtonBg: "#2E3238",
-  playButtonText: "#FFFFFF",
-  dropdownBg: "#25282E",
-  dropdownBorder: "#363A42",
-  dropdownSelected: "#3B404A",
-  dropdownHome: "#323741",
-  drawerBg: "#1A1C20",
-  drawerDivider: "#2E3238",
-  drawerRowDivider: "#25282E",
-  closeBtnBg: "#2A2D34",
+  textMuted: "#9DA68E",
+  border: "#6E9C63",
+  icon: "#DCE2CE",
+  cardPlaceholder: "#282F21",
+  playButtonBg: "#9AB056",
+  playButtonText: "#13180C",
+  dropdownBg: "#1F241A",
+  dropdownBorder: "#323A2A",
+  dropdownSelected: "#323D26",
+  dropdownHome: "#2A3420",
+  drawerBg: "#181C14",
+  drawerDivider: "#2B3323",
+  drawerRowDivider: "#21271B",
+  closeBtnBg: "#282F21",
+  switchTrackOff: "#323A2A",
+  switchTrackOn: "#9AB056",
+  dangerText: "#E06D5E",
 };
 
 // ============================================================================
 // 1. BACKEND FETCH HELPERS (/games/{tag}, /game/{id}/{name,icon})
 // ============================================================================
-const cardCache = new Map<number, GameItem>();
+const cardCache = new Map<string, GameItem>();
 
 function toImageUri(icon: string | null): string | null {
   if (!icon) return null;
@@ -128,12 +126,14 @@ async function safeGetJson<T>(url: string, fallback: T): Promise<T> {
 }
 
 async function fetchGameCard(id: number): Promise<GameItem> {
-  const cached = cardCache.get(id);
+  const baseUrl = getApiBaseUrl();
+  const cacheKey = `${baseUrl}:${id}`;
+  const cached = cardCache.get(cacheKey);
   if (cached) return cached;
 
   const [nameRes, iconRes] = await Promise.all([
-    safeGetJson<{ name?: string }>(`${API_BASE_URL}/game/${id}/name`, {}),
-    safeGetJson<{ icon?: string | null }>(`${API_BASE_URL}/game/${id}/icon`, {}),
+    safeGetJson<{ name?: string }>(`${baseUrl}/game/${id}/name`, {}),
+    safeGetJson<{ icon?: string | null }>(`${baseUrl}/game/${id}/icon`, {}),
   ]);
 
   const item: GameItem = {
@@ -142,7 +142,7 @@ async function fetchGameCard(id: number): Promise<GameItem> {
     imageUrl: toImageUri(iconRes.icon ?? null),
   };
 
-  cardCache.set(id, item);
+  cardCache.set(cacheKey, item);
   return item;
 }
 
@@ -156,11 +156,13 @@ function extractValidIds(data: { id?: unknown[] }): number[] {
 }
 
 async function fetchGamesByEndpoint(endpoint: string): Promise<GameItem[]> {
+  const baseUrl = getApiBaseUrl();
+
   if (endpoint === "/games") {
     const categories = ["short", "mid", "long"] as const;
     const responses = await Promise.all(
       categories.map((cat) =>
-        safeGetJson<{ id?: unknown[] }>(`${API_BASE_URL}/games/${cat}`, {
+        safeGetJson<{ id?: unknown[] }>(`${baseUrl}/games/${cat}`, {
           id: [],
         }),
       ),
@@ -172,7 +174,7 @@ async function fetchGamesByEndpoint(endpoint: string): Promise<GameItem[]> {
     return Promise.all(uniqueIds.map((id) => fetchGameCard(id)));
   }
 
-  const res = await fetch(`${API_BASE_URL}${endpoint}`);
+  const res = await fetch(`${baseUrl}${endpoint}`);
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   const data: { id?: unknown[] } = await res.json();
   const ids = extractValidIds(data);
@@ -180,18 +182,18 @@ async function fetchGamesByEndpoint(endpoint: string): Promise<GameItem[]> {
 }
 
 // ============================================================================
-// INFINITE ROUND-ROBIN CAROUSEL COMPONENT (Used for Games of the day)
+// CIRCULAR INFINITE CAROUSEL (1-by-1 page snap + half-card neighbor peek)
 // ============================================================================
-interface InfiniteCarouselProps {
+interface PagedGameCarouselProps {
   data: GameItem[];
-  renderCard: (item: GameItem) => React.ReactElement;
+  renderCard: (item: GameItem, onCenterPress: () => void) => React.ReactElement;
 }
 
-const InfiniteCarousel = ({ data, renderCard }: InfiniteCarouselProps) => {
-  const listRef = useRef<FlatList<LoopedGameItem>>(null);
-  const isJumpingRef = useRef<boolean>(false);
+const PagedGameCarousel = ({ data, renderCard }: PagedGameCarouselProps) => {
+  const [viewportWidth, setViewportWidth] = useState<number>(0);
+
   const shouldLoop = data.length > 1;
-  const singleSetWidth = data.length * SNAP_INTERVAL;
+  const baseCount = data.length;
 
   const loopedData: LoopedGameItem[] = useMemo(() => {
     if (!shouldLoop) {
@@ -205,59 +207,157 @@ const InfiniteCarousel = ({ data, renderCard }: InfiniteCarouselProps) => {
     );
   }, [data, shouldLoop]);
 
+  const translateX = useRef(new Animated.Value(0)).current;
+  const activeIndexRef = useRef<number>(shouldLoop ? baseCount : 0);
+  const stepWidthRef = useRef<number>(0);
+  const baseCountRef = useRef<number>(baseCount);
+  const shouldLoopRef = useRef<boolean>(shouldLoop);
+  const wheelLockRef = useRef<boolean>(false);
+
+  baseCountRef.current = baseCount;
+  shouldLoopRef.current = shouldLoop;
+
+  const sideInset =
+    viewportWidth > 0 ? Math.max(16, (viewportWidth - CARD_WIDTH) / 2) : 26;
+  const dynamicGap =
+    viewportWidth > 0
+      ? Math.max(14, Math.round(sideInset - CARD_WIDTH * 0.5))
+      : CARD_GAP;
+  const stepWidth = CARD_WIDTH + dynamicGap;
+  stepWidthRef.current = stepWidth;
+
+  const normalizeIndex = useCallback(
+    (idx: number) => {
+      const n = baseCountRef.current;
+      if (!shouldLoopRef.current || n <= 1) return 0;
+
+      let normalized = idx;
+      while (normalized < n) normalized += n;
+      while (normalized >= n * 2) normalized -= n;
+
+      if (normalized !== idx) {
+        activeIndexRef.current = normalized;
+        translateX.setValue(-normalized * stepWidthRef.current);
+      }
+      return normalized;
+    },
+    [translateX],
+  );
+
+  const snapToIndex = useCallback(
+    (targetIndex: number) => {
+      const n = baseCountRef.current;
+      if (n === 0) return;
+
+      const clamped = shouldLoopRef.current
+        ? Math.max(0, Math.min(n * 3 - 1, targetIndex))
+        : 0;
+
+      activeIndexRef.current = clamped;
+
+      Animated.spring(translateX, {
+        toValue: -clamped * stepWidthRef.current,
+        tension: 75,
+        friction: 11,
+        useNativeDriver: true,
+      }).start(({ finished }) => {
+        if (finished) {
+          normalizeIndex(clamped);
+        }
+      });
+    },
+    [normalizeIndex, translateX],
+  );
+
   useEffect(() => {
-    if (shouldLoop && listRef.current) {
-      const timer = setTimeout(() => {
-        listRef.current?.scrollToOffset({
-          offset: singleSetWidth,
-          animated: false,
-        });
-      }, 16);
-      return () => clearTimeout(timer);
-    }
-  }, [shouldLoop, singleSetWidth]);
+    const startIdx = shouldLoop ? baseCount : 0;
+    activeIndexRef.current = startIdx;
+    translateX.setValue(-startIdx * stepWidth);
+  }, [shouldLoop, baseCount, stepWidth, translateX]);
 
-  const handleScroll = (e: NativeSyntheticEvent<NativeScrollEvent>) => {
-    if (!shouldLoop || singleSetWidth === 0 || isJumpingRef.current) return;
+  const panResponder = useRef(
+    PanResponder.create({
+      onMoveShouldSetPanResponder: (_, g) =>
+        Math.abs(g.dx) > 8 && Math.abs(g.dx) > Math.abs(g.dy) * 1.2,
+      onPanResponderGrant: () => {
+        translateX.stopAnimation();
+        normalizeIndex(activeIndexRef.current);
+      },
+      onPanResponderMove: (_, g) => {
+        const idx = activeIndexRef.current;
+        const step = stepWidthRef.current;
+        const dx = shouldLoopRef.current ? g.dx : g.dx * 0.25;
+        translateX.setValue(-idx * step + dx);
+      },
+      onPanResponderRelease: (_, g) => {
+        const idx = activeIndexRef.current;
+        const step = stepWidthRef.current;
 
-    const offsetX = e.nativeEvent.contentOffset.x;
+        if (!shouldLoopRef.current) {
+          snapToIndex(0);
+          return;
+        }
 
-    if (offsetX < singleSetWidth * 0.5) {
-      isJumpingRef.current = true;
-      listRef.current?.scrollToOffset({
-        offset: offsetX + singleSetWidth,
-        animated: false,
-      });
-      requestAnimationFrame(() => {
-        isJumpingRef.current = false;
-      });
-    } else if (offsetX >= singleSetWidth * 1.5) {
-      isJumpingRef.current = true;
-      listRef.current?.scrollToOffset({
-        offset: offsetX - singleSetWidth,
-        animated: false,
-      });
-      requestAnimationFrame(() => {
-        isJumpingRef.current = false;
-      });
-    }
+        let delta: -1 | 0 | 1 = 0;
+        if (g.dx < -step * 0.35 || g.vx < -0.4) delta = 1;
+        else if (g.dx > step * 0.35 || g.vx > 0.4) delta = -1;
+
+        snapToIndex(idx + delta);
+      },
+      onPanResponderTerminate: () => {
+        snapToIndex(activeIndexRef.current);
+      },
+    }),
+  ).current;
+
+  const handleWheel = (e: any) => {
+    const delta = e.nativeEvent.deltaX || e.nativeEvent.deltaY;
+    if (!delta || !shouldLoopRef.current) return;
+    e.preventDefault?.();
+
+    if (wheelLockRef.current) return;
+    wheelLockRef.current = true;
+
+    const current = normalizeIndex(activeIndexRef.current);
+    snapToIndex(current + (delta > 0 ? 1 : -1));
+
+    setTimeout(() => {
+      wheelLockRef.current = false;
+    }, 280);
   };
 
   return (
-    <FlatList
-      ref={listRef}
-      key={shouldLoop ? `loop-${data.length}` : `single-${data.length}`}
-      data={loopedData}
-      renderItem={({ item }) => renderCard(item)}
-      keyExtractor={(item) => item._loopKey}
-      horizontal={true}
-      showsHorizontalScrollIndicator={false}
-      contentContainerStyle={styles.carouselContent}
-      decelerationRate="fast"
-      snapToInterval={SNAP_INTERVAL}
-      onScroll={handleScroll}
-      scrollEventThrottle={16}
-    />
+    <View
+      style={styles.pagerContainer}
+      onLayout={(e) => setViewportWidth(e.nativeEvent.layout.width)}
+      // @ts-ignore - web-only wheel handler
+      onWheel={handleWheel}
+      {...panResponder.panHandlers}
+    >
+      {viewportWidth > 0 && (
+        <Animated.View
+          style={[
+            styles.pagerTrack,
+            {
+              paddingHorizontal: sideInset,
+              transform: [{ translateX }],
+            },
+          ]}
+        >
+          {loopedData.map((item, index) => (
+            <View
+              key={item._loopKey}
+              style={{
+                width: CARD_WIDTH,
+                marginRight: index < loopedData.length - 1 ? dynamicGap : 0,
+              }}
+            >
+              {renderCard(item, () => snapToIndex(index))}
+            </View>
+          ))}
+        </Animated.View>
+      )}
+    </View>
   );
 };
 
@@ -303,26 +403,53 @@ const GearIcon = ({
   </View>
 );
 
-const BlockArrowIcon = ({
-  pointDown,
+const PlayMenuIcon = ({
+  isOpen,
   color,
 }: {
-  pointDown: boolean;
+  isOpen: boolean;
   color: string;
-}) => (
-  <View
-    style={[
-      styles.arrowContainer,
-      pointDown && { transform: [{ rotate: "180deg" }] },
-    ]}
-  >
-    <View style={[styles.arrowHead, { borderBottomColor: color }]} />
-    <View style={[styles.arrowStem, { backgroundColor: color }]} />
-  </View>
-);
+}) => {
+  if (isOpen) {
+    return (
+      <View style={styles.menuIconContainer}>
+        <View
+          style={[
+            styles.menuCloseBar,
+            { backgroundColor: color, transform: [{ rotate: "45deg" }] },
+          ]}
+        />
+        <View
+          style={[
+            styles.menuCloseBar,
+            { backgroundColor: color, transform: [{ rotate: "-45deg" }] },
+          ]}
+        />
+      </View>
+    );
+  }
+
+  return (
+    <View style={styles.menuIconContainer}>
+      {[0, 1, 2].map((row) => (
+        <View key={row} style={styles.menuIconRow}>
+          <View style={[styles.menuIconDot, { backgroundColor: color }]} />
+          <View style={[styles.menuIconLine, { backgroundColor: color }]} />
+        </View>
+      ))}
+    </View>
+  );
+};
 
 export default function Index() {
   const router = useRouter();
+
+  // Server connection state (front page)
+  const [serverInput, setServerInput] = useState<string>(getApiBaseUrl());
+  const [isConnected, setIsConnected] = useState<boolean>(false);
+  const [connectionError, setConnectionError] = useState<string | null>(null);
+  const [isConnecting, setIsConnecting] = useState<boolean>(false);
+
   const [searchQuery, setSearchQuery] = useState<string>("");
   const [isMenuOpen, setIsMenuOpen] = useState<boolean>(false);
   const [selectedDuration, setSelectedDuration] =
@@ -335,16 +462,47 @@ export default function Index() {
 
   const [isSettingsOpen, setIsSettingsOpen] = useState<boolean>(false);
   const [isDarkMode, setIsDarkMode] = useState<boolean>(false);
-  const [soundEnabled, setSoundEnabled] = useState<boolean>(true);
   const [notificationsEnabled, setNotificationsEnabled] =
     useState<boolean>(true);
 
   const theme = isDarkMode ? DARK_THEME : LIGHT_THEME;
   const slideAnim = useRef(new Animated.Value(SETTINGS_DRAWER_WIDTH)).current;
 
-  // Load daily games (/games/daily) and initial catalog (short + mid + long)
+  const handleConnect = async () => {
+    setConnectionError(null);
+    setIsConnecting(true);
+    cardCache.clear();
+
+    const url = setApiBaseUrl(serverInput);
+
+    try {
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 4500);
+      const res = await fetch(`${url}/games/daily`, {
+        signal: controller.signal,
+      });
+      clearTimeout(timeout);
+
+      if (!res.ok) {
+        throw new Error(`Server responded with HTTP ${res.status}`);
+      }
+      setIsConnected(true);
+    } catch (err: any) {
+      setConnectionError(
+        err?.name === "AbortError"
+          ? `Connection timed out reaching ${url}`
+          : `Could not reach ${url}. Verify IP, port, and Wi-Fi.`,
+      );
+    } finally {
+      setIsConnecting(false);
+    }
+  };
+
+  // Load daily games (/games/daily) and initial catalog (short + mid + long) once connected
   useEffect(() => {
+    if (!isConnected) return;
     let active = true;
+
     fetchGamesByEndpoint("/games/daily")
       .then((items) => active && setDailyGames(items))
       .catch((err) => console.error("Failed to fetch /games/daily:", err));
@@ -356,11 +514,11 @@ export default function Index() {
     return () => {
       active = false;
     };
-  }, []);
+  }, [isConnected]);
 
   // Query backend by category whenever filtered view duration changes
   useEffect(() => {
-    if (!isFilteredView) return;
+    if (!isConnected || !isFilteredView) return;
     let active = true;
 
     const endpoint =
@@ -375,11 +533,12 @@ export default function Index() {
     return () => {
       active = false;
     };
-  }, [isFilteredView, selectedDuration]);
+  }, [isConnected, isFilteredView, selectedDuration]);
 
   // Sync History with games where "Play / Install" was pressed
   useFocusEffect(
     useCallback(() => {
+      if (!isConnected) return;
       let active = true;
       const ids = getHistoryIds();
 
@@ -397,7 +556,7 @@ export default function Index() {
       return () => {
         active = false;
       };
-    }, []),
+    }, [isConnected]),
   );
 
   const openSettings = () => {
@@ -464,11 +623,22 @@ export default function Index() {
   const renderCardContent = (
     item: GameItem,
     sourceCategory?: BackendCategory,
+    onCenterPress?: () => void,
+    isHistoryRow?: boolean,
   ) => (
     <TouchableOpacity
-      style={isFilteredView ? styles.gridCardContainer : styles.cardContainer}
+      style={
+        isHistoryRow
+          ? styles.cardContainer
+          : isFilteredView
+            ? styles.gridCardContainer
+            : styles.pagedCardContainer
+      }
       activeOpacity={0.75}
-      onPress={() => handleCardPress(item, sourceCategory)}
+      onPress={() => {
+        onCenterPress?.();
+        handleCardPress(item, sourceCategory);
+      }}
     >
       <View
         style={[styles.gameBox, { backgroundColor: theme.cardPlaceholder }]}
@@ -488,6 +658,71 @@ export default function Index() {
 
   const renderGridItem: ListRenderItem<GameItem> = ({ item }) =>
     renderCardContent(item);
+
+  const renderHistoryItem: ListRenderItem<GameItem> = ({ item }) =>
+    renderCardContent(item, "history", undefined, true);
+
+  // ============================================================================
+  // FRONT PAGE: SERVER IP & PORT SETUP
+  // ============================================================================
+  if (!isConnected) {
+    return (
+      <SafeAreaView
+        style={[styles.setupContainer, { backgroundColor: theme.background }]}
+      >
+        <View style={styles.setupCard}>
+          <Text style={[styles.setupTitle, { color: theme.textHeading }]}>
+            Experience Garden
+          </Text>
+          <Text style={[styles.setupSubtitle, { color: theme.textMuted }]}>
+            Enter your backend server IP and port
+          </Text>
+
+          <TextInput
+            style={[
+              styles.setupInput,
+              {
+                color: theme.textPrimary,
+                borderColor: theme.border,
+                backgroundColor: theme.drawerRowDivider,
+              },
+            ]}
+            placeholder="e.g. 192.168.1.42:3000"
+            placeholderTextColor={theme.textMuted}
+            value={serverInput}
+            onChangeText={setServerInput}
+            autoCapitalize="none"
+            autoCorrect={false}
+            keyboardType="url"
+            onSubmitEditing={handleConnect}
+          />
+
+          {connectionError ? (
+            <Text style={[styles.setupErrorText, { color: theme.dangerText }]}>
+              {connectionError}
+            </Text>
+          ) : null}
+
+          <TouchableOpacity
+            style={[
+              styles.setupButton,
+              { backgroundColor: theme.playButtonBg },
+              isConnecting && { opacity: 0.6 },
+            ]}
+            activeOpacity={0.85}
+            disabled={isConnecting}
+            onPress={handleConnect}
+          >
+            <Text
+              style={[styles.setupButtonText, { color: theme.playButtonText }]}
+            >
+              {isConnecting ? "Connecting..." : "Connect"}
+            </Text>
+          </TouchableOpacity>
+        </View>
+      </SafeAreaView>
+    );
+  }
 
   return (
     <SafeAreaView
@@ -544,9 +779,11 @@ export default function Index() {
             contentContainerStyle={styles.gridContent}
           />
         ) : (
-          <InfiniteCarousel
+          <PagedGameCarousel
             data={filterBySearch(dailyGames)}
-            renderCard={(item) => renderCardContent(item, "daily")}
+            renderCard={(item, onCenterPress) =>
+              renderCardContent(item, "daily", onCenterPress)
+            }
           />
         )}
       </View>
@@ -559,7 +796,7 @@ export default function Index() {
           </Text>
           <FlatList
             data={filterBySearch(historyGames)}
-            renderItem={renderGridItem}
+            renderItem={renderHistoryItem}
             keyExtractor={(item) => String(item.id)}
             horizontal={true}
             showsHorizontalScrollIndicator={false}
@@ -634,15 +871,17 @@ export default function Index() {
               Play
             </Text>
             {isFilteredView && (
-              <Text style={[styles.playSubText, { color: theme.textMuted }]}>
+              <Text
+                style={[styles.playSubText, { color: theme.playButtonText }]}
+              >
                 {selectedDuration}
               </Text>
             )}
           </View>
 
           <View style={styles.playArrowSlot}>
-            <BlockArrowIcon
-              pointDown={isMenuOpen}
+            <PlayMenuIcon
+              isOpen={isMenuOpen}
               color={theme.playButtonText}
             />
           </View>
@@ -717,39 +956,10 @@ export default function Index() {
                 <Switch
                   value={isDarkMode}
                   onValueChange={setIsDarkMode}
-                  trackColor={{ false: "#C5CBD1", true: "#4A5568" }}
-                  thumbColor="#FFFFFF"
-                />
-              </View>
-
-              <View
-                style={[
-                  styles.settingsRow,
-                  { borderBottomColor: theme.drawerRowDivider },
-                ]}
-              >
-                <View style={styles.settingsLabelGroup}>
-                  <Text
-                    style={[
-                      styles.settingsItemTitle,
-                      { color: theme.textPrimary },
-                    ]}
-                  >
-                    Sound Effects
-                  </Text>
-                  <Text
-                    style={[
-                      styles.settingsItemSubtitle,
-                      { color: theme.textMuted },
-                    ]}
-                  >
-                    In-game audio & UI clicks
-                  </Text>
-                </View>
-                <Switch
-                  value={soundEnabled}
-                  onValueChange={setSoundEnabled}
-                  trackColor={{ false: "#C5CBD1", true: "#4A5568" }}
+                  trackColor={{
+                    false: theme.switchTrackOff,
+                    true: theme.switchTrackOn,
+                  }}
                   thumbColor="#FFFFFF"
                 />
               </View>
@@ -781,7 +991,10 @@ export default function Index() {
                 <Switch
                   value={notificationsEnabled}
                   onValueChange={setNotificationsEnabled}
-                  trackColor={{ false: "#C5CBD1", true: "#4A5568" }}
+                  trackColor={{
+                    false: theme.switchTrackOff,
+                    true: theme.switchTrackOn,
+                  }}
                   thumbColor="#FFFFFF"
                 />
               </View>
@@ -792,7 +1005,10 @@ export default function Index() {
                   { borderBottomColor: theme.drawerRowDivider },
                 ]}
                 activeOpacity={0.7}
-                onPress={() => console.log("Account / Sync pressed")}
+                onPress={() => {
+                  closeSettings();
+                  setIsConnected(false);
+                }}
               >
                 <View style={styles.settingsLabelGroup}>
                   <Text
@@ -801,15 +1017,16 @@ export default function Index() {
                       { color: theme.textPrimary },
                     ]}
                   >
-                    Account & Sync
+                    Server Connection
                   </Text>
                   <Text
                     style={[
                       styles.settingsItemSubtitle,
                       { color: theme.textMuted },
                     ]}
+                    numberOfLines={1}
                   >
-                    Manage saved game progress
+                    {getApiBaseUrl()}
                   </Text>
                 </View>
                 <Text
@@ -871,6 +1088,46 @@ export default function Index() {
 }
 
 const styles = StyleSheet.create({
+  setupContainer: {
+    flex: 1,
+    justifyContent: "center",
+    paddingHorizontal: 28,
+  },
+  setupCard: {
+    width: "100%",
+  },
+  setupTitle: {
+    fontSize: 30,
+    fontWeight: "800",
+    marginBottom: 8,
+  },
+  setupSubtitle: {
+    fontSize: 15,
+    marginBottom: 24,
+  },
+  setupInput: {
+    height: 54,
+    borderWidth: 1.5,
+    borderRadius: 14,
+    paddingHorizontal: 16,
+    fontSize: 16,
+    marginBottom: 14,
+  },
+  setupErrorText: {
+    fontSize: 13,
+    marginBottom: 14,
+  },
+  setupButton: {
+    height: 56,
+    borderRadius: 28,
+    alignItems: "center",
+    justifyContent: "center",
+    marginTop: 4,
+  },
+  setupButtonText: {
+    fontSize: 18,
+    fontWeight: "700",
+  },
   container: {
     flex: 1,
     paddingTop: 26,
@@ -960,6 +1217,18 @@ const styles = StyleSheet.create({
     paddingHorizontal: 26,
     marginBottom: 12,
   },
+  pagerContainer: {
+    width: "100%",
+    overflow: "hidden",
+  },
+  pagerTrack: {
+    flexDirection: "row",
+    alignItems: "flex-start",
+  },
+  pagedCardContainer: {
+    width: CARD_WIDTH,
+    alignItems: "center",
+  },
   carouselContent: {
     paddingLeft: 26,
     paddingRight: 10,
@@ -983,7 +1252,7 @@ const styles = StyleSheet.create({
   },
   gameBox: {
     width: CARD_WIDTH,
-    height: 174,
+    height: CARD_WIDTH,
     borderRadius: 16,
     overflow: "hidden",
     marginBottom: 8,
@@ -991,7 +1260,7 @@ const styles = StyleSheet.create({
   gameImage: {
     width: "100%",
     height: "100%",
-    resizeMode: "cover",
+    resizeMode: "contain",
   },
   gameName: {
     fontSize: 15,
@@ -1057,29 +1326,40 @@ const styles = StyleSheet.create({
     fontSize: 12,
     fontWeight: "600",
     marginTop: -2,
+    opacity: 0.85,
   },
   playArrowSlot: {
     position: "absolute",
     right: 26,
   },
-  arrowContainer: {
+  menuIconContainer: {
     width: 24,
     height: 24,
     alignItems: "center",
     justifyContent: "center",
+    gap: 4,
   },
-  arrowHead: {
-    width: 0,
-    height: 0,
-    borderLeftWidth: 11,
-    borderRightWidth: 11,
-    borderBottomWidth: 12,
-    borderLeftColor: "transparent",
-    borderRightColor: "transparent",
+  menuIconRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    width: 20,
   },
-  arrowStem: {
-    width: 10,
-    height: 10,
+  menuIconDot: {
+    width: 3.5,
+    height: 3.5,
+    borderRadius: 1.75,
+  },
+  menuIconLine: {
+    width: 13.5,
+    height: 2.6,
+    borderRadius: 1.3,
+  },
+  menuCloseBar: {
+    position: "absolute",
+    width: 20,
+    height: 2.8,
+    borderRadius: 1.4,
   },
   settingsBackdrop: {
     position: "absolute",
