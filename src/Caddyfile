@@ -1,0 +1,4 @@
+localhost, 10.63.22.201 {
+    tls internal
+    reverse_proxy 127.0.0.1:3000
+}
