@@ -1,0 +1,297 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width,initial-scale=1">
+    <title>Admin Dashboard</title>
+    <link rel="stylesheet" href="/admin/admin.css">
+</head>
+<body>
+<header>
+    <h1>Experience Garden Admin</h1>
+    <form method="POST" action="/admin/logout">
+        <button type="submit">Log out</button>
+    </form>
+</header>
+
+<main>
+    <!-- Tab Navigation -->
+    <div class="tabs" role="tablist">
+        <button type="button" class="tab-btn" data-tab="main" onclick="switchTab('main')">
+            Manage Games &amp; Tags
+        </button>
+        <button type="button" class="tab-btn" data-tab="foss" onclick="switchTab('foss')">
+            FOSS Scratch-Pad
+        </button>
+    </div>
+
+    <!-- Tab 1: Existing Main Dashboard (Games, Tags, Game-Tag Associations) -->
+    <div id="tab-main" class="tab-panel">
+        <section aria-labelledby="game-heading">
+            <div class="sec-head">
+                <h2 id="game-heading">Game</h2>
+                <div class="sec-tools">
+                    {{GAME_RESET_LINK}}
+                    <button type="button" onclick="document.getElementById('db-picker').showModal()">
+                        Select from database
+                    </button>
+                </div>
+            </div>
+
+            {{GAME_BANNER}}
+
+            <form method="POST" action="/admin/game">
+                <input type="hidden" name="id" value="{{GAME_ID}}">
+                <div class="grid">
+                    <div class="field">
+                        <label for="g-id">ID <span class="hint">(read-only)</span></label>
+                        <input id="g-id" type="text" value="{{GAME_ID}}" placeholder="(auto-assigned on create)" readonly>
+                    </div>
+                    <div class="field">
+                        <label for="g-name">Name *</label>
+                        <input id="g-name" name="name" type="text" value="{{GAME_NAME}}" required>
+                    </div>
+                    <div class="field">
+                        <label for="g-time">Time <span class="hint">(seconds, optional)</span></label>
+                        <input id="g-time" name="time" type="number" min="0" step="1" value="{{GAME_TIME}}" placeholder="e.g. 300">
+                    </div>
+                    <div class="field">
+                        <label for="g-dl">Download URL *</label>
+                        <input id="g-dl" name="download" type="text" value="{{GAME_DOWNLOAD}}" required placeholder="https://...">
+                    </div>
+                    <div class="field full">
+                        <label for="g-desc">Description <span class="hint">(optional)</span></label>
+                        <textarea id="g-desc" name="description" rows="3">{{GAME_DESCRIPTION}}</textarea>
+                    </div>
+                    <div class="field full">
+                        <label for="g-img">Icon <span class="hint">(auto-resized &amp; encoded to 512&times;512 JPG Base64)</span></label>
+                        <input id="g-img" type="file" accept="image/*">
+                        <input id="g-img-b64" name="icon_b64" type="hidden" value="{{GAME_ICON_B64}}">
+                        <div style="display:flex; align-items:center; gap:1rem; margin-top:0.5rem;">
+                            <img id="g-img-preview" alt="Icon preview"
+                                 style="width:96px; height:96px; object-fit:cover; border:1px solid #ccc; border-radius:6px; display:none;">
+                            <div style="display:flex; flex-direction:column; gap:0.35rem;">
+                                <span id="g-img-status" class="hint">No icon selected (defaults to NULL).</span>
+                                <label style="font-weight:400; font-size:0.85rem; display:flex; align-items:center; gap:0.4rem;">
+                                    <input id="g-img-clear" name="clear_icon" type="checkbox" value="1">
+                                    Remove / set icon to NULL
+                                </label>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+                <div class="actions">
+                    <div>{{GAME_DELETE_BTN}}</div>
+                    <button class="primary" type="submit">{{GAME_SUBMIT_LABEL}}</button>
+                </div>
+            </form>
+        </section>
+
+        <section id="tags-section" aria-labelledby="tags-heading">
+            <div class="sec-head">
+                <h2 id="tags-heading">Tags</h2>
+                <div class="sec-tools">
+                    {{TAG_RESET_LINK}}
+                    <button type="button" onclick="document.getElementById('tag-picker').showModal()">
+                        Select from database
+                    </button>
+                </div>
+            </div>
+
+            {{TAG_BANNER}}
+
+            <form method="POST" action="/admin/tag">
+                <input type="hidden" name="id" value="{{TAG_ID}}">
+                <div class="grid">
+                    <div class="field">
+                        <label for="t-id">ID <span class="hint">(read-only)</span></label>
+                        <input id="t-id" type="text" value="{{TAG_ID}}" placeholder="(auto-assigned on create)" readonly>
+                    </div>
+                    <div class="field">
+                        <label for="t-name">Name *</label>
+                        <input id="t-name" name="name" type="text" value="{{TAG_NAME}}" required>
+                    </div>
+                </div>
+                <div class="actions">
+                    <div>{{TAG_DELETE_BTN}}</div>
+                    <button class="primary" type="submit">{{TAG_SUBMIT_LABEL}}</button>
+                </div>
+            </form>
+        </section>
+
+        <section id="game-tags-section" class="card">
+            <div class="section-header">
+                <h2>Game-Tag Associations</h2>
+            </div>
+
+            {{GT_BANNER}}
+
+            <form method="POST" action="/admin/game-tag">
+                <div class="field">
+                    <label for="gt-game-id">Game</label>
+                    <select id="gt-game-id" name="game_id" required>
+                        <option value="">-- Select a game --</option>
+                        {{GT_GAME_OPTIONS}}
+                    </select>
+                </div>
+
+                <div class="field">
+                    <label for="gt-tag-id">Tag</label>
+                    <select id="gt-tag-id" name="tag_id" required>
+                        <option value="">-- Select a tag --</option>
+                        {{GT_TAG_OPTIONS}}
+                    </select>
+                </div>
+
+                <div class="actions">
+                    <button class="primary" type="submit">Add Association</button>
+                </div>
+            </form>
+
+            <hr>
+
+            <table>
+                <thead>
+                <tr>
+                    <th>Game</th>
+                    <th>Tag</th>
+                    <th>Action</th>
+                </tr>
+                </thead>
+                <tbody>
+                {{GT_ROWS}}
+                </tbody>
+            </table>
+        </section>
+    </div>
+
+    <!-- Tab 2: FOSS Scratch-Pad Browser -->
+    <div id="tab-foss" class="tab-panel" hidden>
+        <section class="card">
+            <h2>FOSS Scratch-Pad Games</h2>
+            <p class="hint">
+                Browse scraped F-Droid games. Selecting a game returns to the main tab and pre-fills
+                Name, Description, and Download URL.
+            </p>
+
+            <form method="GET" action="/admin" class="search-bar" style="display:flex; gap:0.5rem; margin-bottom:1rem;">
+                <input type="text" name="foss_q" value="{{FOSS_QUERY}}"
+                       placeholder="Search name, category, description (e.g. puzzle OR chess)..."
+                       style="flex:1;">
+                <button type="submit" class="primary">Search</button>
+                <a class="btn-link" href="/admin?foss_q=">Reset</a>
+            </form>
+
+            <div class="table-wrap">
+                <table>
+                    <thead>
+                    <tr>
+                        <th>Game</th>
+                        <th>Categories</th>
+                        <th>Summary</th>
+                        <th>Source</th>
+                        <th>Action</th>
+                    </tr>
+                    </thead>
+                    <tbody>
+                    {{FOSS_ROWS}}
+                    </tbody>
+                </table>
+            </div>
+        </section>
+    </div>
+
+    <dialog id="db-picker" aria-labelledby="picker-title">
+        <h3 id="picker-title">Select Game from Database</h3>
+        {{GAME_DIALOG_INNER}}
+    </dialog>
+
+    <dialog id="tag-picker" aria-labelledby="tag-picker-title">
+        <h3 id="tag-picker-title">Select Tag from Database</h3>
+        {{TAG_DIALOG_INNER}}
+    </dialog>
+</main>
+
+<script>
+    function switchTab(tab) {
+        document.getElementById('tab-main').hidden = (tab !== 'main');
+        document.getElementById('tab-foss').hidden = (tab !== 'foss');
+        document.querySelectorAll('.tab-btn').forEach(btn => {
+            btn.classList.toggle('active', btn.dataset.tab === tab);
+        });
+    }
+    switchTab('{{ACTIVE_TAB}}');
+</script>
+<script>
+    (function () {
+        const fileInput = document.getElementById('g-img');
+        const b64Input  = document.getElementById('g-img-b64');
+        const preview   = document.getElementById('g-img-preview');
+        const statusEl  = document.getElementById('g-img-status');
+        const clearChk  = document.getElementById('g-img-clear');
+
+        function syncPreview() {
+            const b64 = b64Input.value.trim();
+            if (b64 && !clearChk.checked) {
+                preview.src = 'data:image/jpeg;base64,' + b64;
+                preview.style.display = 'block';
+                const approxBytes = Math.round((b64.length * 3) / 4);
+                statusEl.textContent = '512×512 JPEG ready (~' + Math.round(approxBytes / 1024) + ' KB)';
+            } else {
+                preview.removeAttribute('src');
+                preview.style.display = 'none';
+                statusEl.textContent = clearChk.checked
+                    ? 'Icon will be cleared (NULL) on save.'
+                    : 'No icon selected (defaults to NULL).';
+            }
+        }
+
+        fileInput.addEventListener('change', function () {
+            const file = fileInput.files && fileInput.files[0];
+            if (!file) return;
+
+            const reader = new FileReader();
+            reader.onload = function (ev) {
+                const img = new Image();
+                img.onload = function () {
+                    const canvas = document.createElement('canvas');
+                    canvas.width = 512;
+                    canvas.height = 512;
+                    const ctx = canvas.getContext('2d');
+
+                    /* Fill white background in case source has transparency (PNG/WebP/SVG) */
+                    ctx.fillStyle = '#ffffff';
+                    ctx.fillRect(0, 0, 512, 512);
+
+                    /* Center-crop to square and scale to 512x512 */
+                    const side = Math.min(img.width, img.height);
+                    const sx = (img.width - side) / 2;
+                    const sy = (img.height - side) / 2;
+                    ctx.drawImage(img, sx, sy, side, side, 0, 0, 512, 512);
+
+                    const dataUrl = canvas.toDataURL('image/jpeg', 0.88);
+                    b64Input.value = dataUrl.split(',')[1] || '';
+                    clearChk.checked = false;
+                    syncPreview();
+                };
+                img.onerror = function () {
+                    statusEl.textContent = 'Could not decode selected image file.';
+                };
+                img.src = ev.target.result;
+            };
+            reader.readAsDataURL(file);
+        });
+
+        clearChk.addEventListener('change', function () {
+            if (clearChk.checked) {
+                fileInput.value = '';
+                b64Input.value = '';
+            }
+            syncPreview();
+        });
+
+        syncPreview();
+    })();
+</script>
+</body>
+</html>
